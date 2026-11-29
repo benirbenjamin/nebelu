@@ -27,9 +27,6 @@
 
 .bell{position:relative;border:0;background:none;color:#31516f;display:inline-flex;align-items:center;padding:6px}
 .bell .badge{position:absolute;top:-4px;right:-6px;background:#d92d20;color:#fff;font-size:10px;font-weight:800;border-radius:999px;padding:1px 5px;line-height:1.4}
-.notifpanel{position:fixed;top:78px;right:max(calc((100vw - 1200px)/2),5
-.bell{position:relative;border:0;background:none;color:#31516f;display:inline-flex;align-items:center;padding:6px}
-.bell .badge{position:absolute;top:-4px;right:-6px;background:#d92d20;color:#fff;font-size:10px;font-weight:800;border-radius:999px;padding:1px 5px;line-height:1.4}
 .notifpanel{position:fixed;top:78px;right:max(calc((100vw - 1200px)/2),5%);width:min(380px,92vw);max-height:70vh;overflow:auto;background:#fff;border:1px solid #e1e9f0;border-radius:12px;box-shadow:0 18px 50px rgba(16,42,76,.18);z-index:20;padding:12px}
 .notifhead{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #e7eef5;padding-bottom:8px;margin-bottom:6px}
 .notifhead button{border:0;background:none;color:#1769aa;font-weight:700;font-size:12px}
