@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowRight, LogOut, Mail, FileText, Plus, ExternalLink } from "lucide-react";
+import { ArrowRight, LogOut, Mail, FileText, Plus, ExternalLink, Bell } from "lucide-react";
 import "./style.css";
 
 // Same-origin "/api" works in production on Vercel and in local dev through the
@@ -10,10 +10,18 @@ const SESSION_KEY = "nb_token";
 const DEVICE_KEY = "nb_device";
 
 const money = (n) => (n === 0 ? "Custom quotation" : Number(n).toLocaleString("en-US") + " RWF");
-const priceLabel = (x) => (x.price ? money(x.price) : x.unit || "Custom quotation");
+const priceLabel = (s) => {
+  if (!s || s.price == null || s.price === 0) return "Request a quotation";
+  const base = Number(s.price).toLocaleString("en-US") + " RWF";
+  if (s.pricingType === "FROM") return "From " + base + (s.priceUnit ? " " + s.priceUnit : "");
+  const unit =
+    s.priceUnit ||
+    ({ MONTHLY: "/month", SESSION: "/session", VIDEO: "/video", PROJECT: "/project" }[s.pricingType] || "");
+  return unit ? `${base} ${unit}` : base;
+};
 const pretty = (s) =>
   (s || "").replaceAll("_", " ").toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-const group = (cat) => cat.reduce((acc, item) => ((acc[item.group] ??= []).push(item), acc), {});
+
 
 function readSession() {
   return {
@@ -44,6 +52,10 @@ function App() {
   const [notice, setNotice] = useState("");
   const [booting, setBooting] = useState(true);
   const [pendingPayment, setPendingPayment] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [unread, setUnread] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [dashboardTab, setDashboardTab] = useState("orders");
 
   async function request(path, options = {}, authToken = token) {
     const res = await fetch(API + path, {
@@ -87,6 +99,16 @@ function App() {
   async function refresh() {
     if (!user) return;
     await loadWorkspace(user);
+  }
+
+  async function markAllRead() {
+    try {
+      await request("/api/notifications/read-all", { method: "POST" });
+      setNotifications((list) => list.map((n) => ({ ...n, read: true })));
+      setUnread(0);
+    } catch (e) {
+      setNotice(e.message);
+    }
   }
 
   function logout() {
@@ -164,9 +186,35 @@ function App() {
   }, [user, token]);
 
   useEffect(() => {
+    if (!user || !token || !user.isAdmin) {
+      setNotifications([]);
+      setUnread(0);
+      return;
+    }
+    let active = true;
+    async function loadNotifications() {
+      try {
+        const data = await request("/api/notifications");
+        if (!active) return;
+        setNotifications(data.notifications || []);
+        setUnread(data.unread || 0);
+      } catch {
+        /* ignore polling errors */
+      }
+    }
+    loadNotifications();
+    const timer = setInterval(loadNotifications, 30000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, token]);
+
+  useEffect(() => {
     fetch(API + "/api/catalogue")
       .then((r) => r.json())
-      .then(setCat)
+      .then((d) => setCat(Array.isArray(d) ? d : d.categories || []))
       .catch(() => setNotice("Unable to load the service catalogue. Check the API URL."));
   }, []);
 
@@ -212,6 +260,12 @@ function App() {
           {user ? (
             <>
               <button onClick={() => setPage("dashboard")}>Dashboard</button>
+              {user.isAdmin && (
+                <button className="bell" onClick={() => setShowNotifications((v) => !v)} title="Notifications">
+                  <Bell size={18} />
+                  {unread > 0 && <span className="badge">{unread > 9 ? "9+" : unread}</span>}
+                </button>
+              )}
               <span>{user.email}</span>
               <button onClick={logout} title="Sign out">
                 <LogOut size={16} />
@@ -227,6 +281,34 @@ function App() {
           )}
         </nav>
       </header>
+
+      {user && showNotifications && (
+        <div className="notifpanel">
+          <div className="notifhead">
+            <b>Notifications</b>
+            <button onClick={markAllRead}>Mark all read</button>
+          </div>
+          {notifications.length ? (
+            notifications.map((n) => (
+              <div
+                className={"notif" + (n.read ? "" : " unread")}
+                key={n.id}
+                onClick={() => {
+                  setShowNotifications(false);
+                  setDashboardTab("orders");
+                  setPage("dashboard");
+                }}
+              >
+                <b>{n.title}</b>
+                <p>{n.message}</p>
+                <small>{new Date(n.createdAt).toLocaleString()}</small>
+              </div>
+            ))
+          ) : (
+            <p className="hint">No notifications yet.</p>
+          )}
+        </div>
+      )}
 
       {notice && (
         <div className="notice" onClick={() => setNotice("")}>
@@ -282,6 +364,8 @@ function App() {
               refresh={refresh}
               onNotice={setNotice}
               onBook={() => setPage("book")}
+              tab={dashboardTab}
+              setTab={setDashboardTab}
             />
           )}
         </>
@@ -319,12 +403,12 @@ function Home({ cat, onBook }) {
           <h2>Services & pricing</h2>
         </div>
         <div className="grid">
-          {Object.entries(group(cat)).map(([name, items], i) => (
-            <article key={name}>
+          {cat.map((category, i) => (
+            <article key={category.id || category.name}>
               <label>0{i + 1}</label>
-              <h3>{name}</h3>
-              {items.slice(0, 4).map((it) => (
-                <p className="price" key={it.name}>
+              <h3>{category.name}</h3>
+              {(category.services || []).slice(0, 4).map((it) => (
+                <p className="price" key={it.id || it.name}>
                   <span>{it.name}</span>
                   <b>{priceLabel(it)}</b>
                 </p>
@@ -704,7 +788,7 @@ function ResetForm({ onSession, onNotice, onMode }) {
 
 function Booking({ cat, api, onSession, onNotice, onDone }) {
   const [step, setStep] = useState(1);
-  const [groupName, setGroupName] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [service, setService] = useState(null);
   const [brief, setBrief] = useState("");
   const [busy, setBusy] = useState(false);
@@ -714,7 +798,8 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   const [confirm, setConfirm] = useState("");
   const [otp, setOtp] = useState("");
   const [sent, setSent] = useState(false);
-  const groups = Object.keys(group(cat));
+  const category = cat.find((c) => c.id === categoryId) || null;
+  const services = category?.services || [];
 
   async function submit() {
     if (!api) {
@@ -726,9 +811,9 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
       await api("/api/requests", {
         method: "POST",
         body: JSON.stringify({
-          serviceGroup: groupName,
+          serviceId: service.id,
+          serviceGroup: category?.name,
           serviceName: service.name,
-          cataloguePrice: service.price,
           description: brief,
         }),
       });
@@ -792,9 +877,9 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + auth.token },
         body: JSON.stringify({
-          serviceGroup: groupName,
+          serviceId: service.id,
+          serviceGroup: category?.name,
           serviceName: service.name,
-          cataloguePrice: service.price,
           description: brief,
         }),
       });
@@ -831,28 +916,30 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
         {step === 1 && (
           <>
             <h3>Choose a category</h3>
-            {!groups.length && (
+            {!cat.length && (
               <p className="hint">Services are unavailable right now. Please refresh or try again shortly.</p>
             )}
             <select
-              value={groupName}
+              value={categoryId}
               onChange={(e) => {
-                setGroupName(e.target.value);
+                setCategoryId(e.target.value);
                 setService(null);
               }}
             >
               <option value="">Select category</option>
-              {groups.map((g) => (
-                <option key={g}>{g}</option>
+              {cat.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
               ))}
             </select>
-            {groupName && (
+            {category && (
               <div className="choices">
-                {group(cat)[groupName].map((x) => (
-                  <button key={x.name} className={service?.name === x.name ? "chosen" : ""} onClick={() => setService(x)}>
+                {services.map((x) => (
+                  <button key={x.id} className={service?.id === x.id ? "chosen" : ""} onClick={() => setService(x)}>
                     <b>{x.name}</b>
                     <strong>{priceLabel(x)}</strong>
-                    <small>{x.unit || "Catalogue rate"}</small>
+                    <small>{x.pricingType === "CUSTOM" ? "Custom quotation" : x.priceUnit || "Catalogue rate"}</small>
                   </button>
                 ))}
               </div>
@@ -864,8 +951,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
           <>
             <h3>Project details</h3>
             <div className="summary">
-              {groupName} · <b>{service?.name}</b> ·{" "}
-              {priceLabel(service || { price: 0, unit: "Custom quotation" })}
+              {category?.name} · <b>{service?.name}</b> · {priceLabel(service)}
             </div>
             <label>
               Describe the service you need
@@ -883,13 +969,13 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
           <>
             <h3>Review before submitting</h3>
             <p>
-              <b>Category:</b> {groupName}
+              <b>Category:</b> {category?.name}
             </p>
             <p>
               <b>Service:</b> {service?.name}
             </p>
             <p>
-              <b>Catalogue price:</b> {priceLabel(service || { price: 0, unit: "Custom quotation" })}
+              <b>Catalogue price:</b> {priceLabel(service)}
             </p>
             <p>
               <b>Project brief:</b> {brief}
@@ -973,7 +1059,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   );
 }
 
-function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook }) {
+function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, tab, setTab }) {
   const [selected, setSelected] = useState(null);
   const [proposed, setProposed] = useState("");
   const [reason, setReason] = useState("");
@@ -1072,6 +1158,17 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook })
       </div>
 
       {admin && (
+        <div className="tabs">
+          <button className={tab === "orders" ? "on" : ""} onClick={() => setTab("orders")}>
+            Orders
+          </button>
+          <button className={tab === "catalogue" ? "on" : ""} onClick={() => setTab("catalogue")}>
+            Service catalogue
+          </button>
+        </div>
+      )}
+
+      {admin && (
         <div className="stats">
           {["total", "pending", "inProgress", "completed"].map((k) => (
             <div key={k}>
@@ -1088,6 +1185,9 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook })
         </button>
       )}
 
+      {admin && tab === "catalogue" ? (
+        <CatalogueManager api={api} onNotice={onNotice} />
+      ) : (
       <div className="dashgrid">
         <section className="box">
           <h3>Service requests</h3>
@@ -1314,7 +1414,352 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook })
           )}
         </section>
       </div>
+      )}
     </main>
+  );
+}
+
+function CatalogueManager({ api, onNotice }) {
+  const [categories, setCategories] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [catForm, setCatForm] = useState(null);
+  const [svcForm, setSvcForm] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      const data = await api("/api/admin/catalogue");
+      setCategories(data.categories || []);
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function saveCategory(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const body = {
+        name: catForm.name,
+        description: catForm.description,
+        sortOrder: Number(catForm.sortOrder) || 0,
+        active: catForm.active,
+      };
+      if (catForm.id) {
+        await api(`/api/admin/categories/${catForm.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      } else {
+        await api("/api/admin/categories", { method: "POST", body: JSON.stringify(body) });
+      }
+      setCatForm(null);
+      await load();
+      onNotice("Category saved.");
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteCategory(category) {
+    if (!window.confirm(`Delete "${category.name}" and all of its services?`)) return;
+    try {
+      await api(`/api/admin/categories/${category.id}`, { method: "DELETE" });
+      setCatForm(null);
+      setSvcForm(null);
+      await load();
+      onNotice("Category deleted.");
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  async function saveService(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const body = {
+        categoryId: svcForm.categoryId,
+        name: svcForm.name,
+        description: svcForm.description,
+        price: svcForm.pricingType === "CUSTOM" ? null : Number(svcForm.price),
+        pricingType: svcForm.pricingType,
+        priceUnit: svcForm.priceUnit,
+        deliveryDays: svcForm.deliveryDays === "" ? null : Number(svcForm.deliveryDays),
+        imageUrl: svcForm.imageUrl,
+        active: svcForm.active,
+        sortOrder: Number(svcForm.sortOrder) || 0,
+      };
+      if (svcForm.id) {
+        await api(`/api/admin/services/${svcForm.id}`, { method: "PATCH", body: JSON.stringify(body) });
+      } else {
+        await api("/api/admin/services", { method: "POST", body: JSON.stringify(body) });
+      }
+      setSvcForm(null);
+      await load();
+      onNotice("Service saved.");
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteService(service) {
+    if (!window.confirm(`Delete service "${service.name}"?`)) return;
+    try {
+      await api(`/api/admin/services/${service.id}`, { method: "DELETE" });
+      if (svcForm?.id === service.id) setSvcForm(null);
+      await load();
+      onNotice("Service deleted.");
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  const formCategoryName = categories.find((c) => c.id === svcForm?.categoryId)?.name || "";
+
+  return (
+    <div className="catadmin">
+      <div className="catadmin-head">
+        <div>
+          <h3>Service catalogue</h3>
+          <p className="hint">Stored in the database. Changes appear on the public site immediately.</p>
+        </div>
+        <button
+          className="primary"
+          onClick={() => setCatForm({ id: null, name: "", description: "", sortOrder: 0, active: true })}
+        >
+          <Plus /> Add category
+        </button>
+      </div>
+
+      {catForm && (
+        <form className="box adminform" onSubmit={saveCategory}>
+          <h4>{catForm.id ? "Edit category" : "New category"}</h4>
+          <label>
+            Name
+            <input required value={catForm.name} onChange={(e) => setCatForm({ ...catForm, name: e.target.value })} />
+          </label>
+          <label>
+            Description
+            <textarea
+              value={catForm.description}
+              onChange={(e) => setCatForm({ ...catForm, description: e.target.value })}
+            />
+          </label>
+          <label>
+            Sort order
+            <input
+              type="number"
+              value={catForm.sortOrder}
+              onChange={(e) => setCatForm({ ...catForm, sortOrder: e.target.value })}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={catForm.active}
+              onChange={(e) => setCatForm({ ...catForm, active: e.target.checked })}
+            />
+            <span>Visible on the public catalogue</span>
+          </label>
+          <div className="actions">
+            <button type="button" onClick={() => setCatForm(null)}>
+              Cancel
+            </button>
+            <button className="primary" disabled={busy}>
+              {busy ? "Saving…" : "Save category"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {svcForm && (
+        <form className="box adminform" onSubmit={saveService}>
+          <h4>
+            {svcForm.id ? `Edit service${formCategoryName ? " — " + formCategoryName : ""}` : `New service${formCategoryName ? " in " + formCategoryName : ""}`}
+          </h4>
+          <label>
+            Service name
+            <input required value={svcForm.name} onChange={(e) => setSvcForm({ ...svcForm, name: e.target.value })} />
+          </label>
+          <label>
+            Description
+            <textarea
+              value={svcForm.description}
+              onChange={(e) => setSvcForm({ ...svcForm, description: e.target.value })}
+            />
+          </label>
+          <div className="two">
+            <label>
+              Pricing type
+              <select
+                value={svcForm.pricingType}
+                onChange={(e) => setSvcForm({ ...svcForm, pricingType: e.target.value })}
+              >
+                {["FIXED", "FROM", "MONTHLY", "SESSION", "VIDEO", "PROJECT", "CUSTOM"].map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Price (RWF)
+              <input
+                type="number"
+                min="0"
+                disabled={svcForm.pricingType === "CUSTOM"}
+                value={svcForm.price}
+                onChange={(e) => setSvcForm({ ...svcForm, price: e.target.value })}
+              />
+            </label>
+          </div>
+          <div className="two">
+            <label>
+              Price unit (optional)
+              <input
+                value={svcForm.priceUnit}
+                onChange={(e) => setSvcForm({ ...svcForm, priceUnit: e.target.value })}
+                placeholder="/month, /session…"
+              />
+            </label>
+            <label>
+              Delivery days (optional)
+              <input
+                type="number"
+                min="0"
+                value={svcForm.deliveryDays}
+                onChange={(e) => setSvcForm({ ...svcForm, deliveryDays: e.target.value })}
+              />
+            </label>
+          </div>
+          <label>
+            Image URL (optional)
+            <input value={svcForm.imageUrl} onChange={(e) => setSvcForm({ ...svcForm, imageUrl: e.target.value })} />
+          </label>
+          <div className="two">
+            <label>
+              Sort order
+              <input
+                type="number"
+                value={svcForm.sortOrder}
+                onChange={(e) => setSvcForm({ ...svcForm, sortOrder: e.target.value })}
+              />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={svcForm.active}
+                onChange={(e) => setSvcForm({ ...svcForm, active: e.target.checked })}
+              />
+              <span>Available for booking</span>
+            </label>
+          </div>
+          <div className="actions">
+            <button type="button" onClick={() => setSvcForm(null)}>
+              Cancel
+            </button>
+            <button className="primary" disabled={busy}>
+              {busy ? "Saving…" : "Save service"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {loading ? (
+        <p>Loading catalogue…</p>
+      ) : (
+        categories.map((category) => (
+          <section className="box catblock" key={category.id}>
+            <div className="catrow">
+              <div>
+                <h3>{category.name}</h3>
+                <small>
+                  {category.services.length} services · {category.active ? "Visible" : "Hidden"}
+                </small>
+              </div>
+              <div className="catbtns">
+                <button
+                  onClick={() =>
+                    setSvcForm({
+                      id: null,
+                      categoryId: category.id,
+                      name: "",
+                      description: "",
+                      price: "",
+                      pricingType: "FIXED",
+                      priceUnit: "",
+                      deliveryDays: "",
+                      imageUrl: "",
+                      active: true,
+                      sortOrder: 0,
+                    })
+                  }
+                >
+                  <Plus size={14} /> Service
+                </button>
+                <button
+                  onClick={() =>
+                    setCatForm({
+                      id: category.id,
+                      name: category.name,
+                      description: category.description || "",
+                      sortOrder: category.sortOrder,
+                      active: category.active,
+                    })
+                  }
+                >
+                  Edit
+                </button>
+                <button onClick={() => deleteCategory(category)}>Delete</button>
+              </div>
+            </div>
+            {category.services.map((service) => (
+              <div className="svcrow" key={service.id}>
+                <div>
+                  <b>{service.name}</b>
+                  <small>
+                    {priceLabel(service)} · {service.pricingType}
+                    {service.active ? "" : " · Hidden"}
+                  </small>
+                </div>
+                <div className="svcbtns">
+                  <button
+                    onClick={() =>
+                      setSvcForm({
+                        id: service.id,
+                        categoryId: service.categoryId,
+                        name: service.name,
+                        description: service.description || "",
+                        price: service.price ?? "",
+                        pricingType: service.pricingType,
+                        priceUnit: service.priceUnit || "",
+                        deliveryDays: service.deliveryDays ?? "",
+                        imageUrl: service.imageUrl || "",
+                        active: service.active,
+                        sortOrder: service.sortOrder,
+                      })
+                    }
+                  >
+                    Edit
+                  </button>
+                  <button onClick={() => deleteService(service)}>Delete</button>
+                </div>
+              </div>
+            ))}
+            {!category.services.length && <p className="hint">No services in this category yet.</p>}
+          </section>
+        ))
+      )}
+      {!loading && !categories.length && <p>No categories yet. Add one to get started.</p>}
+    </div>
   );
 }
 

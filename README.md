@@ -8,20 +8,23 @@ React + Vite frontend and Express API deployed together on **Vercel**, with Pris
 3. Add environment variables in Vercel: `DATABASE_URL` (managed PostgreSQL connection string, e.g. Neon or Supabase), `JWT_SECRET` (long random secret), `ADMIN_EMAIL=benirabok@gmail.com`, `RESEND_API_KEY`, `RESEND_FROM` (a sender on a domain verified in Resend), and `OTP_TTL_MINUTES=10`. Optional: `SESSION_TTL` (default `7d`), `REMEMBER_SESSION_TTL` (default `30d`), `DEVICE_TTL_DAYS` (default `180`).
    For payments add `BENIXPAY_SECRET_KEY` and `BENIXPAY_WEBHOOK_SECRET`. Optional: `BENIXPAY_BASE_URL` (default `https://www.benix.space`) and `APP_URL` (used to build the checkout return URL; defaults to the request host).
    The frontend calls the API on the same origin (`/api`). Only set `VITE_API_URL` at build time if the API is deployed on a different domain.
-4. The build runs `prisma generate` and `prisma db push` automatically, so new tables/columns are applied on every deploy. This requires `DATABASE_URL` to be available at build time (it is when set for Production in Vercel). To run it manually: `npm run db:deploy`.
+4. The build runs `prisma generate`, `prisma db push` and the catalogue seed automatically. New tables/columns are applied on every deploy, and the catalogue is seeded only when the `Service` table is empty (so admin edits are never overwritten). This requires `DATABASE_URL` to be available at build time (it is when set for Production in Vercel). To run manually: `npm run db:deploy` then `npm run db:seed`.
 5. Deploy. Frontend calls `/api` on the same Vercel domain. Remove any `VITE_API_URL` left over from earlier setups; only set it if the API is on a different domain.
 
 ## Local development
 - Install dependencies: `npm install`
 - Copy `server/.env.example` to `.env` in the project root and set credentials.
-- Run `npm run db:push` then `npm run dev`. Vite runs at `http://localhost:5173` and proxies `/api` to the API on port 4000. In a second terminal run `npm start` to boot the API. Without Resend configured in development, verification codes are printed in the API console.
+- Run `npm run db:push`, then `npm run db:seed` to load the catalogue, then `npm run dev`. Vite runs at `http://localhost:5173` and proxies `/api` to the API on port 4000. In a second terminal run `npm start` to boot the API. Without Resend configured in development, verification codes are printed in the API console.
 
 ## Features
-- Final service catalogue prices and step-by-step booking wizard.
+- Full service catalogue stored in PostgreSQL (categories, services, prices, pricing types, delivery time, availability) and seeded automatically into an empty database.
+- Admin **Service catalogue** tab: add, edit, hide and delete categories and services; all changes save to the database and appear on the public site immediately.
+- Step-by-step booking wizard that only submits services from the database.
 - Email-code account creation where the client sets a password, then password sign-in afterwards.
 - Trusted devices: a remembered device stays signed in for a long time without codes or repeated passwords; revoked on sign out or password reset.
 - Password reset by emailed code.
 - BenixPay merchant checkout: clients pay for a request from the dashboard and signed webhooks mark the payment as paid.
+- Admin in-app notifications (bell with unread badge) and an email to `ADMIN_EMAIL` whenever a client submits a booking.
 - Client dashboard with request history, progress timeline, price proposals, decisions and report links.
 - Admin dashboard determined server-side by `ADMIN_EMAIL`; update service status, agreed amount, notes and report/image URLs.
 - Resend sends verification codes and request/price/status notifications.

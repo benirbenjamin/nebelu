@@ -7,7 +7,6 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { PrismaClient } = require("@prisma/client");
-const catalogue = require("./catalogue");
 
 const app = express();
 const db = new PrismaClient();
@@ -56,6 +55,58 @@ const safeEqual = (a, b) => {
 };
 const ref = () =>
   "NB-" + Date.now().toString(36).toUpperCase() + "-" + crypto.randomBytes(2).toString("hex").toUpperCase();
+
+const PRICING_TYPES = ["FIXED", "FROM", "MONTHLY", "SESSION", "VIDEO", "PROJECT", "CUSTOM"];
+const slugify = (value) =>
+  String(value || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\w\s-]/g, "")
+    .trim()
+    .replace(/[\s_]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "") || "item";
+
+async function uniqueCategorySlug(name) {
+  const base = slugify(name);
+  let slug = base;
+  let n = 1;
+  while (await db.serviceCategory.findUnique({ where: { slug } })) slug = `${base}-${++n}`;
+  return slug;
+}
+
+async function uniqueServiceSlug(categoryId, name) {
+  const base = slugify(name);
+  let slug = base;
+  let n = 1;
+  while (await db.service.findUnique({ where: { categoryId_slug: { categoryId, slug } } })) {
+    slug = `${base}-${++n}`;
+  }
+  return slug;
+}
+
+function normalizePricing(body) {
+  const pricingType = PRICING_TYPES.includes(String(body.pricingType || ""))
+    ? String(body.pricingType)
+    : "FIXED";
+  if (pricingType === "CUSTOM") {
+    return { pricingType, price: null, priceUnit: String(body.priceUnit || "").trim() || null };
+  }
+  const price = Math.round(Number(body.price));
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const defaults = { MONTHLY: "/month", SESSION: "/session", VIDEO: "/video", PROJECT: "/project" };
+  return {
+    pricingType,
+    price,
+    priceUnit: String(body.priceUnit || "").trim() || defaults[pricingType] || null,
+  };
+}
+
+function optionalInt(value) {
+  if (value === "" || value === null || value === undefined) return null;
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? n : null;
+}
 const publicUser = (user) => ({
   id: user.id,
   email: user.email,
@@ -112,6 +163,22 @@ async function sendEmail(to, subject, text) {
     throw new Error(`Resend email failed: ${detail}`);
   }
   return response.json();
+}
+
+async function notifyAdmin(type, title, message, link) {
+  try {
+    await db.notification.create({ data: { role: "ADMIN", type, title, message, link: link || null } });
+  } catch (err) {
+    console.error("admin notification failed", err.message);
+  }
+}
+
+async function notifyUser(userId, type, title, message, link) {
+  try {
+    await db.notification.create({ data: { userId, type, title, message, link: link || null } });
+  } catch (err) {
+    console.error("user notification failed", err.message);
+  }
 }
 
 async function sendOtp(to, code, purpose) {
@@ -199,7 +266,35 @@ const admin = (req, res, next) =>
   req.admin ? next() : res.status(403).json({ error: "Admin access required." });
 
 app.get("/api/health", (_, res) => res.json({ ok: true }));
-app.get("/api/catalogue", (_, res) => res.json(catalogue));
+app.get("/api/catalogue", async (_, res) => {
+  try {
+    const categories = await db.serviceCategory.findMany({
+      where: { active: true },
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      include: {
+        services: {
+          where: { active: true },
+          orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+          select: {
+            id: true,
+            slug: true,
+            name: true,
+            description: true,
+            price: true,
+            pricingType: true,
+            priceUnit: true,
+            deliveryDays: true,
+            imageUrl: true,
+          },
+        },
+      },
+    });
+    res.json({ categories });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load the service catalogue." });
+  }
+});
 
 /* ------------------------------ BenixPay --------------------------------- */
 
@@ -506,6 +601,31 @@ app.post("/api/auth/change-password", auth, async (req, res) => {
 
 app.get("/api/me", auth, (req, res) => res.json(publicUser(req.user)));
 
+app.get("/api/notifications", auth, async (req, res) => {
+  try {
+    const where = req.admin ? { role: "ADMIN" } : { userId: req.user.id };
+    const [notifications, unread] = await Promise.all([
+      db.notification.findMany({ where, orderBy: { createdAt: "desc" }, take: 50 }),
+      db.notification.count({ where: { ...where, read: false } }),
+    ]);
+    res.json({ notifications, unread });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load notifications." });
+  }
+});
+
+app.post("/api/notifications/read-all", auth, async (req, res) => {
+  try {
+    const where = req.admin ? { role: "ADMIN" } : { userId: req.user.id };
+    await db.notification.updateMany({ where: { ...where, read: false }, data: { read: true } });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not update notifications." });
+  }
+});
+
 /* ------------------------------- Requests -------------------------------- */
 
 app.get("/api/requests", auth, async (req, res) => {
@@ -531,17 +651,33 @@ app.get("/api/requests", auth, async (req, res) => {
 app.post("/api/requests", auth, async (req, res) => {
   try {
     const body = req.body;
-    const item = catalogue.find((a) => a.group === body.serviceGroup && a.name === body.serviceName);
-    if (!item || item.price !== Number(body.cataloguePrice) || String(body.description || "").trim().length < 10) {
-      return res.status(400).json({ error: "Check service and project description." });
+    let service = null;
+    if (body.serviceId) {
+      service = await db.service.findUnique({
+        where: { id: String(body.serviceId) },
+        include: { category: true },
+      });
+    }
+    if (!service && body.serviceName) {
+      service = await db.service.findFirst({
+        where: { name: String(body.serviceName), category: { name: String(body.serviceGroup || "") } },
+        include: { category: true },
+      });
+    }
+    if (!service || !service.active) {
+      return res.status(400).json({ error: "Choose an available service from the catalogue." });
+    }
+    if (String(body.description || "").trim().length < 10) {
+      return res.status(400).json({ error: "Describe your project in at least 10 characters." });
     }
     const created = await db.serviceRequest.create({
       data: {
         reference: ref(),
         userId: req.user.id,
-        serviceGroup: item.group,
-        serviceName: item.name,
-        cataloguePrice: item.price,
+        serviceId: service.id,
+        serviceGroup: service.category.name,
+        serviceName: service.name,
+        cataloguePrice: service.price ?? 0,
         description: body.description,
         activities: {
           create: { title: "Request submitted", message: "Your request has been received by NebeluRw." },
@@ -553,6 +689,21 @@ app.post("/api/requests", auth, async (req, res) => {
       "NebeluRw request received",
       `Your request ${created.reference} was submitted. You can track it in your dashboard.`
     ).catch((err) => console.error("request email failed", err.message));
+    await notifyAdmin(
+      "REQUEST_SUBMITTED",
+      "New service request",
+      `${created.reference}: ${service.name} from ${req.user.email}.`,
+      created.id
+    );
+    if (process.env.ADMIN_EMAIL) {
+      sendEmail(
+        process.env.ADMIN_EMAIL,
+        `New NebeluRw service request ${created.reference}`,
+        `Client: ${req.user.email}\nService: ${service.name} (${service.category.name})\nCatalogue price: ${
+          service.price ? money(service.price) : "Request a quotation"
+        }\n\n${String(body.description).trim()}\n\nOpen the admin dashboard to review this request.`
+      ).catch((err) => console.error("admin request email failed", err.message));
+    }
     res.status(201).json(created);
   } catch (err) {
     console.error(err);
@@ -777,6 +928,151 @@ app.patch("/api/admin/requests/:id", auth, admin, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Could not update the request." });
+  }
+});
+
+/* --------------------------- Catalogue admin ----------------------------- */
+
+app.get("/api/admin/catalogue", auth, admin, async (req, res) => {
+  try {
+    const categories = await db.serviceCategory.findMany({
+      orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+      include: { services: { orderBy: [{ sortOrder: "asc" }, { name: "asc" }] } },
+    });
+    res.json({ categories });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load the catalogue." });
+  }
+});
+
+app.post("/api/admin/categories", auth, admin, async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim();
+    if (!name) return res.status(400).json({ error: "Category name is required." });
+    const category = await db.serviceCategory.create({
+      data: {
+        name,
+        slug: await uniqueCategorySlug(name),
+        description: String(req.body.description || "").trim() || null,
+        sortOrder: optionalInt(req.body.sortOrder) ?? 0,
+        active: req.body.active !== false,
+      },
+    });
+    res.status(201).json(category);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not create the category." });
+  }
+});
+
+app.patch("/api/admin/categories/:id", auth, admin, async (req, res) => {
+  try {
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ error: "Category name is required." });
+      data.name = name;
+    }
+    if (req.body.description !== undefined) data.description = String(req.body.description || "").trim() || null;
+    if (req.body.sortOrder !== undefined) data.sortOrder = optionalInt(req.body.sortOrder) ?? 0;
+    if (req.body.active !== undefined) data.active = !!req.body.active;
+    const category = await db.serviceCategory.update({ where: { id: req.params.id }, data });
+    res.json(category);
+  } catch (err) {
+    console.error(err);
+    if (err.code === "P2025") return res.status(404).json({ error: "Category not found." });
+    res.status(500).json({ error: "Could not update the category." });
+  }
+});
+
+app.delete("/api/admin/categories/:id", auth, admin, async (req, res) => {
+  try {
+    await db.serviceCategory.delete({ where: { id: req.params.id } });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    if (err.code === "P2025") return res.status(404).json({ error: "Category not found." });
+    res.status(500).json({ error: "Could not delete the category." });
+  }
+});
+
+app.post("/api/admin/services", auth, admin, async (req, res) => {
+  try {
+    const categoryId = String(req.body.categoryId || "");
+    const category = await db.serviceCategory.findUnique({ where: { id: categoryId } });
+    if (!category) return res.status(400).json({ error: "Choose a valid category." });
+    const name = String(req.body.name || "").trim();
+    if (!name) return res.status(400).json({ error: "Service name is required." });
+    const pricing = normalizePricing(req.body);
+    if (!pricing) return res.status(400).json({ error: "Enter a price or choose custom quotation." });
+    const service = await db.service.create({
+      data: {
+        categoryId,
+        slug: await uniqueServiceSlug(categoryId, name),
+        name,
+        description: String(req.body.description || "").trim() || null,
+        price: pricing.price,
+        pricingType: pricing.pricingType,
+        priceUnit: pricing.priceUnit,
+        deliveryDays: optionalInt(req.body.deliveryDays),
+        imageUrl: String(req.body.imageUrl || "").trim() || null,
+        active: req.body.active !== false,
+        sortOrder: optionalInt(req.body.sortOrder) ?? 0,
+      },
+    });
+    res.status(201).json(service);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not create the service." });
+  }
+});
+
+app.patch("/api/admin/services/:id", auth, admin, async (req, res) => {
+  try {
+    const existing = await db.service.findUnique({ where: { id: req.params.id } });
+    if (!existing) return res.status(404).json({ error: "Service not found." });
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) return res.status(400).json({ error: "Service name is required." });
+      data.name = name;
+    }
+    if (req.body.description !== undefined) data.description = String(req.body.description || "").trim() || null;
+    if (req.body.pricingType !== undefined || req.body.price !== undefined) {
+      const pricing = normalizePricing({
+        pricingType: req.body.pricingType !== undefined ? req.body.pricingType : existing.pricingType,
+        price: req.body.price !== undefined ? req.body.price : existing.price,
+        priceUnit: req.body.priceUnit !== undefined ? req.body.priceUnit : existing.priceUnit,
+      });
+      if (!pricing) return res.status(400).json({ error: "Enter a price or choose custom quotation." });
+      data.price = pricing.price;
+      data.pricingType = pricing.pricingType;
+      data.priceUnit = pricing.priceUnit;
+    } else if (req.body.priceUnit !== undefined) {
+      data.priceUnit = String(req.body.priceUnit || "").trim() || null;
+    }
+    if (req.body.deliveryDays !== undefined) data.deliveryDays = optionalInt(req.body.deliveryDays);
+    if (req.body.imageUrl !== undefined) data.imageUrl = String(req.body.imageUrl || "").trim() || null;
+    if (req.body.active !== undefined) data.active = !!req.body.active;
+    if (req.body.sortOrder !== undefined) data.sortOrder = optionalInt(req.body.sortOrder) ?? 0;
+    const service = await db.service.update({ where: { id: req.params.id }, data });
+    res.json(service);
+  } catch (err) {
+    console.error(err);
+    if (err.code === "P2025") return res.status(404).json({ error: "Service not found." });
+    res.status(500).json({ error: "Could not update the service." });
+  }
+});
+
+app.delete("/api/admin/services/:id", auth, admin, async (req, res) => {
+  try {
+    await db.service.delete({ where: { id: req.params.id } });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    if (err.code === "P2025") return res.status(404).json({ error: "Service not found." });
+    res.status(500).json({ error: "Could not delete the service." });
   }
 });
 

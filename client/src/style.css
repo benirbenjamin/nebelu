@@ -4,3 +4,37 @@
 .check{display:flex;align-items:center;gap:9px;font-weight:500!important;color:#31516f!important;font-size:13px!important;flex-direction:row!important;margin:4px 0 12px}.check input{width:auto!important;margin:0}.formerror{color:#b42318;background:#fdecea;border:1px solid #f6c9c5;border-radius:8px;padding:9px 12px;font-size:13px;margin:6px 0}
 
 .hint{color:#73869a;font-size:13px;line-height:1.5;margin:6px 0 12px}
+
+.tabs{display:flex;gap:10px;margin:0 0 18px}
+.tabs button{border:1px solid #d7e2ec;background:#fff;color:#31516f;font-weight:700;padding:9px 15px;border-radius:9px}
+.tabs button.on{background:#102a4c;color:#fff;border-color:#102a4c}
+.catadmin{display:flex;flex-direction:column;gap:16px}
+.catadmin-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap}
+.catadmin-head h3{margin:0}
+.adminform{display:flex;flex-direction:column;gap:10px}
+.adminform h4{margin:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.catblock{padding:18px 20px}
+.catrow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid #e7eef5;padding-bottom:12px;margin-bottom:10px}
+.catrow h3{margin:0}
+.catbtns,.svcbtns{display:flex;gap:8px;flex-wrap:wrap}
+.catbtns button,.svcbtns button{border:1px solid #d7e2ec;background:#fff;color:#31516f;font-weight:700;border-radius:8px;padding:7px 11px;display:inline-flex;align-items:center;gap:5px}
+.svcrow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid #f0f4f8}
+.svcrow:last-child{border-bottom:0}
+.svcrow b{display:block}
+.svcrow small{color:#73869a}
+@media(max-width:700px){.two{grid-template-columns:1fr}}
+
+.bell{position:relative;border:0;background:none;color:#31516f;display:inline-flex;align-items:center;padding:6px}
+.bell .badge{position:absolute;top:-4px;right:-6px;background:#d92d20;color:#fff;font-size:10px;font-weight:800;border-radius:999px;padding:1px 5px;line-height:1.4}
+.notifpanel{position:fixed;top:78px;right:max(calc((100vw - 1200px)/2),5
+.bell{position:relative;border:0;background:none;color:#31516f;display:inline-flex;align-items:center;padding:6px}
+.bell .badge{position:absolute;top:-4px;right:-6px;background:#d92d20;color:#fff;font-size:10px;font-weight:800;border-radius:999px;padding:1px 5px;line-height:1.4}
+.notifpanel{position:fixed;top:78px;right:max(calc((100vw - 1200px)/2),5%);width:min(380px,92vw);max-height:70vh;overflow:auto;background:#fff;border:1px solid #e1e9f0;border-radius:12px;box-shadow:0 18px 50px rgba(16,42,76,.18);z-index:20;padding:12px}
+.notifhead{display:flex;justify-content:space-between;align-items:center;gap:10px;border-bottom:1px solid #e7eef5;padding-bottom:8px;margin-bottom:6px}
+.notifhead button{border:0;background:none;color:#1769aa;font-weight:700;font-size:12px}
+.notif{padding:10px 8px;border-radius:9px;border-bottom:1px solid #f0f4f8;cursor:pointer}
+.notif.unread{background:#eef6ff}
+.notif b{font-size:13px;color:#102a4c}
+.notif p{margin:3px 0;font-size:12px;color:#31516f;line-height:1.4}
+.notif small{color:#8a9bad;font-size:11px}

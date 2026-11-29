@@ -16,6 +16,7 @@ model User {
   requests ServiceRequest[]
   devices TrustedDevice[]
   payments Payment[]
+  notifications Notification[]
 }
 model OtpCode {
   id String @id @default(cuid())
@@ -38,11 +39,44 @@ model TrustedDevice {
   createdAt DateTime @default(now())
   @@index([userId])
 }
+model ServiceCategory {
+  id String @id @default(cuid())
+  slug String @unique
+  name String
+  description String?
+  sortOrder Int @default(0)
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  services Service[]
+}
+model Service {
+  id String @id @default(cuid())
+  categoryId String
+  category ServiceCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  slug String
+  name String
+  description String?
+  price Int?
+  pricingType String @default("FIXED")
+  priceUnit String?
+  deliveryDays Int?
+  imageUrl String?
+  active Boolean @default(true)
+  sortOrder Int @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  requests ServiceRequest[]
+  @@unique([categoryId, slug])
+  @@index([categoryId])
+}
 model ServiceRequest {
   id String @id @default(cuid())
   reference String @unique
   userId String
   user User @relation(fields: [userId], references: [id])
+  serviceId String?
+  service Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   serviceGroup String
   serviceName String
   description String
@@ -88,6 +122,20 @@ model Payment {
   paidAt DateTime?
   @@index([requestId])
   @@index([userId])
+}
+model Notification {
+  id String @id @default(cuid())
+  role String?
+  userId String?
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type String
+  title String
+  message String
+  link String?
+  read Boolean @default(false)
+  createdAt DateTime @default(now())
+  @@index([role, read])
+  @@index([userId, read])
 }
 model PriceNegotiation {
   id String @id @default(cuid())
