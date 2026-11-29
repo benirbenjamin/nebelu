@@ -370,6 +370,11 @@ app.get("/api/health", (_, res) =>
     ok: true,
     config: {
       benixpay: !!process.env.BENIXPAY_SECRET_KEY,
+      benixpayMode: process.env.BENIXPAY_SECRET_KEY
+        ? process.env.BENIXPAY_SECRET_KEY.startsWith("bp_test_")
+          ? "sandbox"
+          : "live"
+        : null,
       benixpayWebhook: !!process.env.BENIXPAY_WEBHOOK_SECRET,
       resend: !!(process.env.RESEND_API_KEY && process.env.RESEND_FROM),
     },
@@ -904,6 +909,15 @@ app.post("/api/requests/:id/pay", auth, async (req, res) => {
       }),
     });
     const data = await response.json().catch(() => ({}));
+    console.log("BenixPay checkout response", {
+      order_reference: reference,
+      requested_amount: amount,
+      requested_currency: "RWF",
+      returned_amount: data.amount,
+      returned_currency: data.currency,
+      returned_charged_amount: data.customer_charged_amount,
+      mode: data.mode,
+    });
     if (!response.ok || !data.checkout_url) {
       console.error("BenixPay checkout failed", response.status, data);
       return res
