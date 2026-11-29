@@ -9,17 +9,34 @@ model User {
   id String @id @default(cuid())
   email String @unique
   name String?
+  passwordHash String?
+  passwordSetAt DateTime?
+  emailVerifiedAt DateTime?
   createdAt DateTime @default(now())
   requests ServiceRequest[]
+  devices TrustedDevice[]
+  payments Payment[]
 }
 model OtpCode {
   id String @id @default(cuid())
   email String
   codeHash String
+  purpose String @default("LOGIN")
   expiresAt DateTime
   attempts Int @default(0)
   createdAt DateTime @default(now())
   @@index([email, createdAt])
+}
+model TrustedDevice {
+  id String @id @default(cuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String @unique
+  userAgent String?
+  expiresAt DateTime
+  lastUsedAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  @@index([userId])
 }
 model ServiceRequest {
   id String @id @default(cuid())
@@ -40,6 +57,7 @@ model ServiceRequest {
   updatedAt DateTime @updatedAt
   activities Activity[]
   negotiations PriceNegotiation[]
+  payments Payment[]
 }
 model Activity {
   id String @id @default(cuid())
@@ -50,6 +68,26 @@ model Activity {
   message String
   imageUrl String?
   createdAt DateTime @default(now())
+}
+model Payment {
+  id String @id @default(cuid())
+  requestId String
+  request ServiceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  userId String
+  user User @relation(fields: [userId], references: [id])
+  reference String @unique
+  transactionId String?
+  amount Int
+  currency String @default("RWF")
+  status String @default("PENDING")
+  mode String?
+  checkoutUrl String?
+  phone String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  paidAt DateTime?
+  @@index([requestId])
+  @@index([userId])
 }
 model PriceNegotiation {
   id String @id @default(cuid())

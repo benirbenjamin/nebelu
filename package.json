@@ -1,14 +1,19 @@
 {
   "name": "nebelurw-service-portal",
   "private": true,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "prisma generate --schema server/prisma/schema.prisma && vite build",
+    "build": "prisma generate --schema server/prisma/schema.prisma && prisma db push --schema server/prisma/schema.prisma --skip-generate && vite build",
     "start": "node server/src/index.js",
-    "db:push": "prisma db push --schema server/prisma/schema.prisma"
+    "db:push": "prisma db push --schema server/prisma/schema.prisma",
+    "db:deploy": "prisma db push --schema server/prisma/schema.prisma --skip-generate"
   },
   "dependencies": {
     "@prisma/client": "^6.2.1",
+    "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

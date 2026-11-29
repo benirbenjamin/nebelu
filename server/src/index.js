@@ -1,21 +1,799 @@
 require("dotenv").config();
-const express=require("express"),cors=require("cors"),helmet=require("helmet"),limit=require("express-rate-limit"),jwt=require("jsonwebtoken"),crypto=require("crypto"),{PrismaClient}=require("@prisma/client"),catalogue=require("./catalogue");
-const app=express(),db=new PrismaClient(),PORT=process.env.PORT||4000;
-app.use(helmet());app.use(cors({origin:process.env.CLIENT_ORIGIN?process.env.CLIENT_ORIGIN.split(","):true}));app.use(express.json({limit:"1mb"}));app.use("/api/auth",limit({windowMs:900000,limit:10}));
-const hash=s=>crypto.createHash("sha256").update(s).digest("hex"),money=n=>Number(n).toLocaleString("en-US")+" RWF";
-async function email(to,subject,text){if(!process.env.RESEND_API_KEY||!process.env.RESEND_FROM)throw Error("Resend is not configured");let response=await fetch("https://api.resend.com/emails",{method:"POST",headers:{Authorization:`Bearer ${process.env.RESEND_API_KEY}`,"Content-Type":"application/json"},body:JSON.stringify({from:process.env.RESEND_FROM,to:[to],subject,text})});if(!response.ok){let detail=await response.text();throw Error(`Resend email failed: ${detail}`)}return response.json()}
-async function auth(req,res,next){try{let t=(req.headers.authorization||"").replace(/^Bearer /,"");let p=jwt.verify(t,process.env.JWT_SECRET);req.user=await db.user.findUnique({where:{id:p.sub}});if(!req.user)throw Error();req.admin=req.user.email.toLowerCase()===(process.env.ADMIN_EMAIL||"").toLowerCase();next()}catch{return res.status(401).json({error:"Please sign in again."})}}
-const admin=(req,res,next)=>req.admin?next():res.status(403).json({error:"Admin access required."});
-const ref=()=>"NB-"+Date.now().toString(36).toUpperCase()+"-"+crypto.randomBytes(2).toString("hex").toUpperCase();
-app.get("/api/health",(_,r)=>r.json({ok:true}));app.get("/api/catalogue",(_,r)=>r.json(catalogue));
-app.post("/api/auth/request-otp",async(req,res)=>{try{let e=String(req.body.email||"").trim().toLowerCase();if(!/^\S+@\S+\.\S+$/.test(e))return res.status(400).json({error:"Enter a valid email."});let count=await db.otpCode.count({where:{email:e,createdAt:{gt:new Date(Date.now()-900000)}}});if(count>=5)return res.status(429).json({error:"Too many codes. Try later."});let code=String(crypto.randomInt(100000,999999));await db.otpCode.deleteMany({where:{email:e}});await db.otpCode.create({data:{email:e,codeHash:hash(code),expiresAt:new Date(Date.now()+(+(process.env.OTP_TTL_MINUTES||10))*60000)}});await email(e,"NebeluRw verification code",`Your NebeluRw login code is ${code}. It expires in ${process.env.OTP_TTL_MINUTES||10} minutes. Do not share it.`);res.json({ok:true})}catch(err){console.error(err);res.status(503).json({error:"Email delivery failed. Please try later."})}});
-app.post("/api/auth/verify-otp",async(req,res)=>{let e=String(req.body.email||"").trim().toLowerCase(),c=String(req.body.code||"");let row=await db.otpCode.findFirst({where:{email:e},orderBy:{createdAt:"desc"}});if(!row||row.expiresAt<new Date()||row.attempts>=5)return res.status(400).json({error:"Code expired. Request another."});if(hash(c)!==row.codeHash){await db.otpCode.update({where:{id:row.id},data:{attempts:{increment:1}}});return res.status(400).json({error:"Incorrect code."})}await db.otpCode.deleteMany({where:{email:e}});let user=await db.user.upsert({where:{email:e},update:{name:req.body.name||undefined},create:{email:e,name:req.body.name||null}});res.json({token:jwt.sign({sub:user.id},process.env.JWT_SECRET,{expiresIn:"7d"}),user:{email:e,isAdmin:e===(process.env.ADMIN_EMAIL||"").toLowerCase()}})});
-app.get("/api/me",auth,(q,r)=>r.json({email:q.user.email,isAdmin:q.admin}));
-app.get("/api/requests",auth,async(q,r)=>r.json(await db.serviceRequest.findMany({where:q.admin?{}:{userId:q.user.id},include:{activities:{orderBy:{createdAt:"asc"}},negotiations:{orderBy:{createdAt:"desc"}},user:{select:{email:true}}},orderBy:{createdAt:"desc"}})));
-app.post("/api/requests",auth,async(q,r)=>{let x=q.body,item=catalogue.find(a=>a.group===x.serviceGroup&&a.name===x.serviceName);if(!item||item.price!==Number(x.cataloguePrice)||String(x.description||"").trim().length<10)return r.status(400).json({error:"Check service and project description."});let created=await db.serviceRequest.create({data:{reference:ref(),userId:q.user.id,serviceGroup:item.group,serviceName:item.name,cataloguePrice:item.price,description:x.description,activities:{create:{title:"Request submitted",message:"Your request has been received by NebeluRw."}}}});await email(q.user.email,"NebeluRw request received",`Your request ${created.reference} was submitted.`);r.status(201).json(created)});
-app.post("/api/requests/:id/negotiate",auth,async(q,r)=>{let x=q.body,reqst=await db.serviceRequest.findUnique({where:{id:q.params.id},include:{user:true}});if(!reqst||(!q.admin&&reqst.userId!==q.user.id))return r.status(404).json({error:"Request not found"});if(!(+x.proposed>0)||String(x.reason||"").length<5)return r.status(400).json({error:"Enter proposed price and reason."});let n=await db.priceNegotiation.create({data:{requestId:reqst.id,proposed:+x.proposed,reason:x.reason}});await db.activity.create({data:{requestId:reqst.id,title:"Price proposal submitted",message:`Client proposed ${money(x.proposed)}. Awaiting review.`}});await email(process.env.ADMIN_EMAIL,"New NebeluRw price proposal",`${reqst.reference}: proposed ${money(x.proposed)}. Review in admin dashboard.`);r.status(201).json(n)});
-app.post("/api/admin/negotiations/:id/decision",auth,admin,async(q,r)=>{let n=await db.priceNegotiation.findUnique({where:{id:q.params.id},include:{request:{include:{user:true}}}});if(!n)return r.status(404).json({error:"Proposal not found"});let {decision,approvedAmount,adminNote=""}=q.body;if(!["APPROVED","DECLINED"].includes(decision)||(decision==="APPROVED"&&!(+approvedAmount>0)))return r.status(400).json({error:"Set a valid approved amount."});let u=await db.priceNegotiation.update({where:{id:n.id},data:{decision,approvedAmount:decision==="APPROVED"?+approvedAmount:null,adminNote}});if(decision==="APPROVED")await db.serviceRequest.update({where:{id:n.requestId},data:{agreedPrice:+approvedAmount,decisionNote:adminNote}});await db.activity.create({data:{requestId:n.requestId,title:`Price proposal ${decision.toLowerCase()}`,message:decision==="APPROVED"?`Approved amount: ${money(approvedAmount)}. ${adminNote}`:`Proposal declined. ${adminNote}`}});await email(n.request.user.email,"NebeluRw price proposal update",decision==="APPROVED"?`Your proposal was approved at ${money(approvedAmount)}.`:`Your proposal was declined. ${adminNote}`);r.json(u)});
-app.patch("/api/admin/requests/:id",auth,admin,async(q,r)=>{let x=q.body,valid=["SUBMITTED","UNDER_REVIEW","QUOTATION_SENT","APPROVED","IN_PROGRESS","WAITING_FOR_CLIENT","COMPLETED","CANCELLED"];if(x.status&&!valid.includes(x.status))return r.status(400).json({error:"Invalid status"});let old=await db.serviceRequest.findUnique({where:{id:q.params.id},include:{user:true}});if(!old)return r.status(404).json({error:"Request not found"});let data={};["status","agreedPrice","decisionNote","reportUrl","reportTitle"].forEach(k=>{if(x[k]!==undefined)data[k]=x[k]||null});let updated=await db.serviceRequest.update({where:{id:old.id},data});if(x.updateTitle&&x.updateMessage)await db.activity.create({data:{requestId:old.id,status:x.status||old.status,title:x.updateTitle,message:x.updateMessage,imageUrl:x.imageUrl||null}});else if(x.status)await db.activity.create({data:{requestId:old.id,status:x.status,title:"Status updated",message:`Service status: ${x.status.replaceAll("_"," ").toLowerCase()}.`}});await email(old.user.email,"NebeluRw service update",`Request ${old.reference} has been updated. Status: ${updated.status}.`);r.json(updated)});
-app.get("/api/admin/summary",auth,admin,async(q,r)=>{let [total,pending,inProgress,completed]=await Promise.all([db.serviceRequest.count(),db.serviceRequest.count({where:{status:{in:["SUBMITTED","UNDER_REVIEW"]}}}),db.serviceRequest.count({where:{status:"IN_PROGRESS"}}),db.serviceRequest.count({where:{status:"COMPLETED"}})]);r.json({total,pending,inProgress,completed})});
-module.exports=app;
-if(require.main===module)app.listen(PORT,()=>console.log("NebeluRw API on "+PORT));
+const express = require("express");
+const cors = require("cors");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
+const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
+const { PrismaClient } = require("@prisma/client");
+const catalogue = require("./catalogue");
+
+const app = express();
+const db = new PrismaClient();
+const PORT = process.env.PORT || 4000;
+
+const OTP_TTL_MINUTES = +(process.env.OTP_TTL_MINUTES || 10);
+const SESSION_TTL = process.env.SESSION_TTL || "7d";
+const REMEMBER_SESSION_TTL = process.env.REMEMBER_SESSION_TTL || "30d";
+const DEVICE_TTL_DAYS = +(process.env.DEVICE_TTL_DAYS || 180);
+const isProd = process.env.NODE_ENV === "production";
+
+app.set("trust proxy", 1);
+app.use(helmet());
+app.use(cors({ origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",") : true }));
+const jsonParser = express.json({ limit: "1mb" });
+app.use((req, res, next) => {
+  // Vercel parses JSON bodies before invoking the function. Re-reading an
+  // already-consumed stream with express.json() would fail, so only parse when
+  // the body has not been provided by the platform.
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body === "string" && req.body.length) {
+      try {
+        req.body = JSON.parse(req.body);
+      } catch {
+        /* leave the raw string for the route to handle */
+      }
+    }
+    return next();
+  }
+  return jsonParser(req, res, next);
+});
+app.use(
+  "/api/auth",
+  rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false })
+);
+
+const sha256 = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
+const money = (n) => Number(n).toLocaleString("en-US") + " RWF";
+const norm = (value) => String(value || "").trim().toLowerCase();
+const isEmail = (value) => /^\S+@\S+\.\S+$/.test(value);
+const isAdminEmail = (value) => norm(value) === norm(process.env.ADMIN_EMAIL || "");
+const safeEqual = (a, b) => {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+};
+const ref = () =>
+  "NB-" + Date.now().toString(36).toUpperCase() + "-" + crypto.randomBytes(2).toString("hex").toUpperCase();
+const publicUser = (user) => ({
+  id: user.id,
+  email: user.email,
+  name: user.name || null,
+  isAdmin: isAdminEmail(user.email),
+});
+const signToken = (user, remember) =>
+  jwt.sign({ sub: user.id }, process.env.JWT_SECRET, {
+    expiresIn: remember ? REMEMBER_SESSION_TTL : SESSION_TTL,
+  });
+
+function appOrigin(req) {
+  if (process.env.APP_URL) return process.env.APP_URL.replace(/\/$/, "");
+  const proto = String(req.headers["x-forwarded-proto"] || req.protocol || "https").split(",")[0];
+  const host = String(req.headers["x-forwarded-host"] || req.get("host") || "").split(",")[0];
+  return host ? `${proto}://${host}` : "";
+}
+
+function verifyBenixSignature(req) {
+  const secret = process.env.BENIXPAY_WEBHOOK_SECRET;
+  if (!secret) return false;
+  const header = String(req.headers["x-benixpay-signature"] || "");
+  const parts = {};
+  header.split(",").forEach((part) => {
+    const index = part.indexOf("=");
+    if (index > 0) parts[part.slice(0, index).trim()] = part.slice(index + 1).trim();
+  });
+  if (!parts.t || !parts.v1) return false;
+  const body = typeof req.body === "string" ? req.body : JSON.stringify(req.body || {});
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${parts.t}.${body}`)
+    .digest("hex");
+  const received = parts.v1;
+  return received.length === expected.length && crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+}
+
+async function sendEmail(to, subject, text) {
+  if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM) {
+    if (isProd) throw new Error("Resend is not configured");
+    console.log(`[dev email] to=${to} subject=${subject}\n${text}`);
+    return { dev: true };
+  }
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ from: process.env.RESEND_FROM, to: [to], subject, text }),
+  });
+  if (!response.ok) {
+    const detail = await response.text();
+    throw new Error(`Resend email failed: ${detail}`);
+  }
+  return response.json();
+}
+
+async function sendOtp(to, code, purpose) {
+  const texts = {
+    SIGNUP: `Your NebeluRw verification code is ${code}. Use it to finish creating your account. It expires in ${OTP_TTL_MINUTES} minutes.`,
+    RESET: `Your NebeluRw password reset code is ${code}. It expires in ${OTP_TTL_MINUTES} minutes. If this was not you, ignore this email.`,
+    LOGIN: `Your NebeluRw login code is ${code}. It expires in ${OTP_TTL_MINUTES} minutes. Do not share it.`,
+  };
+  const subjects = {
+    SIGNUP: "NebeluRw verification code",
+    RESET: "NebeluRw password reset code",
+    LOGIN: "NebeluRw login code",
+  };
+  return sendEmail(to, subjects[purpose] || subjects.LOGIN, texts[purpose] || texts.LOGIN);
+}
+
+async function issueDevice(user, req, remember) {
+  if (!remember) return null;
+  await db.trustedDevice.deleteMany({ where: { userId: user.id, expiresAt: { lt: new Date() } } });
+  const token = crypto.randomBytes(32).toString("hex");
+  await db.trustedDevice.create({
+    data: {
+      userId: user.id,
+      tokenHash: sha256(token),
+      userAgent: String(req.headers["user-agent"] || "").slice(0, 500) || null,
+      expiresAt: new Date(Date.now() + DEVICE_TTL_DAYS * 86400000),
+    },
+  });
+  return token;
+}
+
+async function createOtp(email, purpose) {
+  const recent = await db.otpCode.count({
+    where: { email, createdAt: { gt: new Date(Date.now() - 15 * 60 * 1000) } },
+  });
+  if (recent >= 5) {
+    const error = new Error("Too many codes. Try again later.");
+    error.status = 429;
+    throw error;
+  }
+  const code = String(crypto.randomInt(100000, 999999));
+  await db.otpCode.deleteMany({ where: { email } });
+  await db.otpCode.create({
+    data: {
+      email,
+      purpose,
+      codeHash: sha256(code),
+      expiresAt: new Date(Date.now() + OTP_TTL_MINUTES * 60000),
+    },
+  });
+  return code;
+}
+
+async function consumeOtp(email, code, purpose) {
+  const row = await db.otpCode.findFirst({
+    where: purpose ? { email, purpose } : { email },
+    orderBy: { createdAt: "desc" },
+  });
+  if (!row || row.expiresAt < new Date() || row.attempts >= 5) {
+    return { ok: false, error: "Code expired. Request another." };
+  }
+  if (!safeEqual(sha256(code), row.codeHash)) {
+    await db.otpCode.update({ where: { id: row.id }, data: { attempts: { increment: 1 } } });
+    return { ok: false, error: "Incorrect code." };
+  }
+  await db.otpCode.deleteMany({ where: { email } });
+  return { ok: true };
+}
+
+async function auth(req, res, next) {
+  try {
+    const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await db.user.findUnique({ where: { id: payload.sub } });
+    if (!user) throw new Error();
+    req.user = user;
+    req.admin = isAdminEmail(user.email);
+    next();
+  } catch {
+    return res.status(401).json({ error: "Please sign in again." });
+  }
+}
+
+const admin = (req, res, next) =>
+  req.admin ? next() : res.status(403).json({ error: "Admin access required." });
+
+app.get("/api/health", (_, res) => res.json({ ok: true }));
+app.get("/api/catalogue", (_, res) => res.json(catalogue));
+
+/* ------------------------------ BenixPay --------------------------------- */
+
+app.post("/api/webhooks/benixpay", async (req, res) => {
+  try {
+    if (!process.env.BENIXPAY_WEBHOOK_SECRET) {
+      console.error("BenixPay webhook received but BENIXPAY_WEBHOOK_SECRET is not set");
+      return res.status(503).json({ error: "Webhook is not configured." });
+    }
+    if (!verifyBenixSignature(req)) return res.status(401).json({ error: "Invalid signature." });
+
+    const event = req.body || {};
+    const type = String(event.event || event.type || "");
+    const data = event.data || {};
+    const reference = String(data.order_reference || "");
+    if (!reference) return res.json({ received: true, ignored: true });
+
+    const payment = await db.payment.findUnique({
+      where: { reference },
+      include: { request: { include: { user: true } } },
+    });
+    if (!payment) return res.json({ received: true, unknown: true });
+    if (payment.status === "PAID") return res.json({ received: true, duplicate: true });
+
+    if (type === "payment.successful") {
+      await db.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: "PAID",
+          transactionId: data.transaction_id || payment.transactionId,
+          paidAt: new Date(),
+        },
+      });
+      await db.activity.create({
+        data: {
+          requestId: payment.requestId,
+          title: "Payment received",
+          message: `Payment of ${money(payment.amount)} was received through BenixPay. Thank you.`,
+        },
+      });
+      sendEmail(
+        payment.request.user.email,
+        "NebeluRw payment received",
+        `We received your payment of ${money(payment.amount)} for request ${payment.request.reference} (BenixPay reference ${payment.reference}).`
+      ).catch((err) => console.error("payment email failed", err.message));
+      sendEmail(
+        process.env.ADMIN_EMAIL,
+        "NebeluRw payment received",
+        `${payment.request.reference}: ${money(payment.amount)} paid through BenixPay (${payment.reference}).`
+      ).catch((err) => console.error("payment admin email failed", err.message));
+    } else if (type === "payment.failed" || type === "payment.cancelled") {
+      await db.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: type === "payment.cancelled" ? "CANCELLED" : "FAILED",
+          transactionId: data.transaction_id || payment.transactionId,
+        },
+      });
+      await db.activity.create({
+        data: {
+          requestId: payment.requestId,
+          title: "Payment not completed",
+          message: `The BenixPay payment for ${money(payment.amount)} was not completed. You can try again.`,
+        },
+      });
+    }
+
+    res.json({ received: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Webhook processing failed." });
+  }
+});
+
+/* ----------------------------- Authentication ----------------------------- */
+
+app.post("/api/auth/register", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const password = String(req.body.password || "");
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
+    const existing = await db.user.findUnique({ where: { email } });
+    if (existing && existing.passwordHash) {
+      return res.status(409).json({ error: "An account with this email already exists. Sign in instead." });
+    }
+    const code = await createOtp(email, "SIGNUP");
+    await sendOtp(email, code, "SIGNUP");
+    res.json({ ok: true, email });
+  } catch (err) {
+    console.error(err);
+    if (err.status === 429) return res.status(429).json({ error: err.message });
+    res.status(503).json({ error: "Email delivery failed. Please try later." });
+  }
+});
+
+app.post("/api/auth/verify-email", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const code = String(req.body.code || "").trim();
+    const password = String(req.body.password || "");
+    const name = String(req.body.name || "").trim() || null;
+    if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    const result = await consumeOtp(email, code, "SIGNUP");
+    if (!result.ok) return res.status(400).json({ error: result.error });
+
+    let user = await db.user.findUnique({ where: { email } });
+    if (!user) {
+      user = await db.user.create({
+        data: {
+          email,
+          name,
+          passwordHash: await bcrypt.hash(password, 10),
+          passwordSetAt: new Date(),
+          emailVerifiedAt: new Date(),
+        },
+      });
+    } else {
+      const data = {};
+      if (name && !user.name) data.name = name;
+      if (!user.emailVerifiedAt) data.emailVerifiedAt = new Date();
+      if (!user.passwordHash) {
+        data.passwordHash = await bcrypt.hash(password, 10);
+        data.passwordSetAt = new Date();
+      }
+      if (Object.keys(data).length) user = await db.user.update({ where: { id: user.id }, data });
+    }
+
+    const deviceToken = await issueDevice(user, req, true);
+    res.json({ token: signToken(user, true), deviceToken, user: publicUser(user) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not verify the code. Please try again." });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const password = String(req.body.password || "");
+    if (!isEmail(email) || !password) return res.status(400).json({ error: "Enter your email and password." });
+    const user = await db.user.findUnique({ where: { email } });
+    if (!user || !user.passwordHash) {
+      if (user) {
+        return res.status(409).json({
+          error: "This account has no password yet. Use the email code once to set one.",
+          code: "NO_PASSWORD",
+        });
+      }
+      return res.status(401).json({ error: "Incorrect email or password." });
+    }
+    const valid = await bcrypt.compare(password, user.passwordHash);
+    if (!valid) return res.status(401).json({ error: "Incorrect email or password." });
+    const remember = req.body.rememberDevice !== false;
+    const deviceToken = await issueDevice(user, req, remember);
+    res.json({ token: signToken(user, remember), deviceToken, user: publicUser(user) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not sign you in. Please try again." });
+  }
+});
+
+app.post("/api/auth/request-otp", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const requested = String(req.body.purpose || "LOGIN").toUpperCase();
+    const purpose = ["LOGIN", "SIGNUP", "RESET"].includes(requested) ? requested : "LOGIN";
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    const code = await createOtp(email, purpose);
+    await sendOtp(email, code, purpose);
+    res.json({ ok: true, email });
+  } catch (err) {
+    console.error(err);
+    if (err.status === 429) return res.status(429).json({ error: err.message });
+    res.status(503).json({ error: "Email delivery failed. Please try later." });
+  }
+});
+
+app.post("/api/auth/verify-otp", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const code = String(req.body.code || "").trim();
+    const password = String(req.body.password || "");
+    const name = String(req.body.name || "").trim() || null;
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    const result = await consumeOtp(email, code, null);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+
+    let user = await db.user.findUnique({ where: { email } });
+    if (!user) {
+      user = await db.user.create({
+        data: {
+          email,
+          name,
+          passwordHash: password.length >= 8 ? await bcrypt.hash(password, 10) : null,
+          passwordSetAt: password.length >= 8 ? new Date() : null,
+          emailVerifiedAt: new Date(),
+        },
+      });
+    } else {
+      const data = {};
+      if (name && !user.name) data.name = name;
+      if (!user.emailVerifiedAt) data.emailVerifiedAt = new Date();
+      if (!user.passwordHash && password.length >= 8) {
+        data.passwordHash = await bcrypt.hash(password, 10);
+        data.passwordSetAt = new Date();
+      }
+      if (Object.keys(data).length) user = await db.user.update({ where: { id: user.id }, data });
+    }
+
+    const deviceToken = await issueDevice(user, req, true);
+    res.json({ token: signToken(user, true), deviceToken, user: publicUser(user) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not verify the code. Please try again." });
+  }
+});
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const code = String(req.body.code || "").trim();
+    const password = String(req.body.password || "");
+    if (password.length < 8) return res.status(400).json({ error: "Password must be at least 8 characters." });
+    const result = await consumeOtp(email, code, "RESET");
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    const user = await db.user.findUnique({ where: { email } });
+    if (!user) return res.status(404).json({ error: "No account was found for this email." });
+    const updated = await db.user.update({
+      where: { id: user.id },
+      data: {
+        passwordHash: await bcrypt.hash(password, 10),
+        passwordSetAt: new Date(),
+        emailVerifiedAt: user.emailVerifiedAt || new Date(),
+      },
+    });
+    await db.trustedDevice.deleteMany({ where: { userId: user.id } });
+    const deviceToken = await issueDevice(updated, req, true);
+    res.json({ token: signToken(updated, true), deviceToken, user: publicUser(updated) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not reset the password. Please try again." });
+  }
+});
+
+app.post("/api/auth/device", async (req, res) => {
+  try {
+    const token = String(req.body.deviceToken || "");
+    if (!token) return res.status(401).json({ error: "Device not recognized." });
+    const row = await db.trustedDevice.findUnique({
+      where: { tokenHash: sha256(token) },
+      include: { user: true },
+    });
+    if (!row || row.expiresAt < new Date()) {
+      if (row) await db.trustedDevice.delete({ where: { id: row.id } }).catch(() => {});
+      return res.status(401).json({ error: "This device session expired. Please sign in." });
+    }
+    // Keep the same device token (rotation would race across open tabs) and
+    // simply extend its lifetime on each successful restore.
+    await db.trustedDevice.update({
+      where: { id: row.id },
+      data: {
+        lastUsedAt: new Date(),
+        expiresAt: new Date(Date.now() + DEVICE_TTL_DAYS * 86400000),
+        userAgent: String(req.headers["user-agent"] || "").slice(0, 500) || row.userAgent,
+      },
+    });
+    res.json({ token: signToken(row.user, true), deviceToken: token, user: publicUser(row.user) });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not restore this device." });
+  }
+});
+
+app.post("/api/auth/logout", async (req, res) => {
+  try {
+    const token = String(req.body.deviceToken || "");
+    if (token) await db.trustedDevice.deleteMany({ where: { tokenHash: sha256(token) } });
+    res.json({ ok: true });
+  } catch {
+    res.json({ ok: true });
+  }
+});
+
+app.post("/api/auth/change-password", auth, async (req, res) => {
+  try {
+    const current = String(req.body.currentPassword || "");
+    const next = String(req.body.newPassword || "");
+    if (next.length < 8) return res.status(400).json({ error: "New password must be at least 8 characters." });
+    if (!req.user.passwordHash || !(await bcrypt.compare(current, req.user.passwordHash))) {
+      return res.status(400).json({ error: "Current password is incorrect." });
+    }
+    await db.user.update({
+      where: { id: req.user.id },
+      data: { passwordHash: await bcrypt.hash(next, 10), passwordSetAt: new Date() },
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not update the password." });
+  }
+});
+
+app.get("/api/me", auth, (req, res) => res.json(publicUser(req.user)));
+
+/* ------------------------------- Requests -------------------------------- */
+
+app.get("/api/requests", auth, async (req, res) => {
+  try {
+    res.json(
+      await db.serviceRequest.findMany({
+        where: req.admin ? {} : { userId: req.user.id },
+        include: {
+          activities: { orderBy: { createdAt: "asc" } },
+          negotiations: { orderBy: { createdAt: "desc" } },
+          payments: { orderBy: { createdAt: "desc" } },
+          user: { select: { email: true } },
+        },
+        orderBy: { createdAt: "desc" },
+      })
+    );
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load requests." });
+  }
+});
+
+app.post("/api/requests", auth, async (req, res) => {
+  try {
+    const body = req.body;
+    const item = catalogue.find((a) => a.group === body.serviceGroup && a.name === body.serviceName);
+    if (!item || item.price !== Number(body.cataloguePrice) || String(body.description || "").trim().length < 10) {
+      return res.status(400).json({ error: "Check service and project description." });
+    }
+    const created = await db.serviceRequest.create({
+      data: {
+        reference: ref(),
+        userId: req.user.id,
+        serviceGroup: item.group,
+        serviceName: item.name,
+        cataloguePrice: item.price,
+        description: body.description,
+        activities: {
+          create: { title: "Request submitted", message: "Your request has been received by NebeluRw." },
+        },
+      },
+    });
+    sendEmail(
+      req.user.email,
+      "NebeluRw request received",
+      `Your request ${created.reference} was submitted. You can track it in your dashboard.`
+    ).catch((err) => console.error("request email failed", err.message));
+    res.status(201).json(created);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not submit the request." });
+  }
+});
+
+app.post("/api/requests/:id/pay", auth, async (req, res) => {
+  try {
+    if (!process.env.BENIXPAY_SECRET_KEY) {
+      return res.status(503).json({ error: "BenixPay is not configured yet. Please contact NebeluRw." });
+    }
+    const request = await db.serviceRequest.findUnique({ where: { id: req.params.id } });
+    if (!request) return res.status(404).json({ error: "Request not found." });
+    if (request.userId !== req.user.id) {
+      return res.status(403).json({ error: "You can only pay for your own requests." });
+    }
+    const amount = Math.round(request.agreedPrice ?? request.cataloguePrice);
+    if (!(amount > 0)) {
+      return res.status(400).json({ error: "This request is awaiting a quotation. Payment is not available yet." });
+    }
+
+    const pending = await db.payment.findFirst({
+      where: { requestId: request.id, status: "PENDING", createdAt: { gt: new Date(Date.now() - 30 * 60000) } },
+      orderBy: { createdAt: "desc" },
+    });
+    if (pending?.checkoutUrl) {
+      return res.json({
+        checkout_url: pending.checkoutUrl,
+        reference: pending.reference,
+        status: pending.status,
+        amount: pending.amount,
+        reused: true,
+      });
+    }
+
+    const phone = String(req.body.phone || "").replace(/[^\d+]/g, "");
+    if (!/^\+?\d{9,15}$/.test(phone)) {
+      return res.status(400).json({ error: "Enter a valid mobile money phone number." });
+    }
+
+    const reference = `${request.reference}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
+    const base = (process.env.BENIXPAY_BASE_URL || "https://www.benix.space").replace(/\/$/, "");
+    const redirectUrl = `${appOrigin(req)}/?payment=success&ref=${encodeURIComponent(reference)}`;
+
+    const response = await fetch(`${base}/api/v1/benixpay/checkout`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.BENIXPAY_SECRET_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        order_reference: reference,
+        amount,
+        currency: "RWF",
+        customer_email: req.user.email,
+        customer_phone: phone,
+        redirect_url: redirectUrl,
+      }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.checkout_url) {
+      console.error("BenixPay checkout failed", response.status, data);
+      return res
+        .status(502)
+        .json({ error: data.error || data.message || "Could not start the BenixPay checkout." });
+    }
+
+    const payment = await db.payment.create({
+      data: {
+        requestId: request.id,
+        userId: req.user.id,
+        reference,
+        transactionId: data.transaction_id || null,
+        amount,
+        currency: data.currency || "RWF",
+        status: "PENDING",
+        mode: data.mode || null,
+        checkoutUrl: data.checkout_url,
+        phone,
+      },
+    });
+    res.status(201).json({
+      checkout_url: payment.checkoutUrl,
+      reference: payment.reference,
+      status: payment.status,
+      amount: payment.amount,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not start the payment. Please try again." });
+  }
+});
+
+app.post("/api/requests/:id/negotiate", auth, async (req, res) => {
+  try {
+    const body = req.body;
+    const request = await db.serviceRequest.findUnique({ where: { id: req.params.id }, include: { user: true } });
+    if (!request || (!req.admin && request.userId !== req.user.id)) {
+      return res.status(404).json({ error: "Request not found" });
+    }
+    if (!(+body.proposed > 0) || String(body.reason || "").length < 5) {
+      return res.status(400).json({ error: "Enter proposed price and reason." });
+    }
+    const negotiation = await db.priceNegotiation.create({
+      data: { requestId: request.id, proposed: +body.proposed, reason: body.reason },
+    });
+    await db.activity.create({
+      data: {
+        requestId: request.id,
+        title: "Price proposal submitted",
+        message: `Client proposed ${money(body.proposed)}. Awaiting review.`,
+      },
+    });
+    sendEmail(
+      process.env.ADMIN_EMAIL,
+      "New NebeluRw price proposal",
+      `${request.reference}: proposed ${money(body.proposed)}. Review in admin dashboard.`
+    ).catch((err) => console.error("negotiation email failed", err.message));
+    res.status(201).json(negotiation);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not submit the proposal." });
+  }
+});
+
+app.post("/api/admin/negotiations/:id/decision", auth, admin, async (req, res) => {
+  try {
+    const negotiation = await db.priceNegotiation.findUnique({
+      where: { id: req.params.id },
+      include: { request: { include: { user: true } } },
+    });
+    if (!negotiation) return res.status(404).json({ error: "Proposal not found" });
+    const { decision, approvedAmount, adminNote = "" } = req.body;
+    if (!["APPROVED", "DECLINED"].includes(decision) || (decision === "APPROVED" && !(+approvedAmount > 0))) {
+      return res.status(400).json({ error: "Set a valid approved amount." });
+    }
+    const updated = await db.priceNegotiation.update({
+      where: { id: negotiation.id },
+      data: { decision, approvedAmount: decision === "APPROVED" ? +approvedAmount : null, adminNote },
+    });
+    if (decision === "APPROVED") {
+      await db.serviceRequest.update({
+        where: { id: negotiation.requestId },
+        data: { agreedPrice: +approvedAmount, decisionNote: adminNote },
+      });
+    }
+    await db.activity.create({
+      data: {
+        requestId: negotiation.requestId,
+        title: `Price proposal ${decision.toLowerCase()}`,
+        message:
+          decision === "APPROVED"
+            ? `Approved amount: ${money(approvedAmount)}. ${adminNote}`
+            : `Proposal declined. ${adminNote}`,
+      },
+    });
+    sendEmail(
+      negotiation.request.user.email,
+      "NebeluRw price proposal update",
+      decision === "APPROVED"
+        ? `Your proposal was approved at ${money(approvedAmount)}.`
+        : `Your proposal was declined. ${adminNote}`
+    ).catch((err) => console.error("decision email failed", err.message));
+    res.json(updated);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not save the decision." });
+  }
+});
+
+app.patch("/api/admin/requests/:id", auth, admin, async (req, res) => {
+  try {
+    const body = req.body;
+    const valid = [
+      "SUBMITTED",
+      "UNDER_REVIEW",
+      "QUOTATION_SENT",
+      "APPROVED",
+      "IN_PROGRESS",
+      "WAITING_FOR_CLIENT",
+      "COMPLETED",
+      "CANCELLED",
+    ];
+    if (body.status && !valid.includes(body.status)) return res.status(400).json({ error: "Invalid status" });
+    const existing = await db.serviceRequest.findUnique({
+      where: { id: req.params.id },
+      include: { user: true },
+    });
+    if (!existing) return res.status(404).json({ error: "Request not found" });
+    const data = {};
+    ["status", "agreedPrice", "decisionNote", "reportUrl", "reportTitle"].forEach((key) => {
+      if (body[key] !== undefined) data[key] = body[key] || null;
+    });
+    const updated = await db.serviceRequest.update({ where: { id: existing.id }, data });
+    if (body.updateTitle && body.updateMessage) {
+      await db.activity.create({
+        data: {
+          requestId: existing.id,
+          status: body.status || existing.status,
+          title: body.updateTitle,
+          message: body.updateMessage,
+          imageUrl: body.imageUrl || null,
+        },
+      });
+    } else if (body.status) {
+      await db.activity.create({
+        data: {
+          requestId: existing.id,
+          status: body.status,
+          title: "Status updated",
+          message: `Service status: ${body.status.replaceAll("_", " ").toLowerCase()}.`,
+        },
+      });
+    }
+    sendEmail(
+      existing.user.email,
+      "NebeluRw service update",
+      `Request ${existing.reference} has been updated. Status: ${updated.status}.`
+    ).catch((err) => console.error("status email failed", err.message));
+    res.json(updated);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not update the request." });
+  }
+});
+
+app.get("/api/admin/summary", auth, admin, async (req, res) => {
+  try {
+    const [total, pending, inProgress, completed] = await Promise.all([
+      db.serviceRequest.count(),
+      db.serviceRequest.count({ where: { status: { in: ["SUBMITTED", "UNDER_REVIEW"] } } }),
+      db.serviceRequest.count({ where: { status: "IN_PROGRESS" } }),
+      db.serviceRequest.count({ where: { status: "COMPLETED" } }),
+    ]);
+    res.json({ total, pending, inProgress, completed });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load summary." });
+  }
+});
+
+module.exports = app;
+if (require.main === module) app.listen(PORT, () => console.log("NebeluRw API on " + PORT));
