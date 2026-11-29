@@ -515,12 +515,14 @@ function LoginForm({ onSession, onNotice, onMode }) {
       <button className="primary wide" disabled={busy}>
         {busy ? "Signing in…" : "Sign in"}
       </button>
-      <button type="button" className="link" onClick={() => onMode("reset")}>
-        Forgot password, or first time setting one?
-      </button>
-      <button type="button" className="link" onClick={() => onMode("register")}>
-        New here? Create an account
-      </button>
+      <div className="linkstack">
+        <button type="button" className="link" onClick={() => onMode("reset")}>
+          Forgot password, or first time setting one?
+        </button>
+        <button type="button" className="link" onClick={() => onMode("register")}>
+          New here? Create an account
+        </button>
+      </div>
     </form>
   );
 }
