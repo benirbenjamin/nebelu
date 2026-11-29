@@ -56,6 +56,7 @@ function App() {
   const [unread, setUnread] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
   const [dashboardTab, setDashboardTab] = useState("orders");
+  const [focusRequest, setFocusRequest] = useState(null);
 
   async function request(path, options = {}, authToken = token) {
     const res = await fetch(API + path, {
@@ -186,7 +187,7 @@ function App() {
   }, [user, token]);
 
   useEffect(() => {
-    if (!user || !token || !user.isAdmin) {
+    if (!user || !token) {
       setNotifications([]);
       setUnread(0);
       return;
@@ -260,12 +261,10 @@ function App() {
           {user ? (
             <>
               <button onClick={() => setPage("dashboard")}>Dashboard</button>
-              {user.isAdmin && (
-                <button className="bell" onClick={() => setShowNotifications((v) => !v)} title="Notifications">
-                  <Bell size={18} />
-                  {unread > 0 && <span className="badge">{unread > 9 ? "9+" : unread}</span>}
-                </button>
-              )}
+              <button className="bell" onClick={() => setShowNotifications((v) => !v)} title="Notifications">
+                <Bell size={18} />
+                {unread > 0 && <span className="badge">{unread > 9 ? "9+" : unread}</span>}
+              </button>
               <span>{user.email}</span>
               <button onClick={logout} title="Sign out">
                 <LogOut size={16} />
@@ -296,6 +295,7 @@ function App() {
                 onClick={() => {
                   setShowNotifications(false);
                   setDashboardTab("orders");
+                  setFocusRequest(n.link || null);
                   setPage("dashboard");
                 }}
               >
@@ -366,6 +366,8 @@ function App() {
               onBook={() => setPage("book")}
               tab={dashboardTab}
               setTab={setDashboardTab}
+              focusRequest={focusRequest}
+              onFocusHandled={() => setFocusRequest(null)}
             />
           )}
         </>
@@ -793,6 +795,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   const [categoryId, setCategoryId] = useState("");
   const [service, setService] = useState(null);
   const [brief, setBrief] = useState("");
+  const [whatsapp, setWhatsapp] = useState(localStorage.getItem("nb_whatsapp") || "");
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -802,8 +805,14 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   const [sent, setSent] = useState(false);
   const category = cat.find((c) => c.id === categoryId) || null;
   const services = category?.services || [];
+  const whatsappOk = /^\+?\d{9,15}$/.test(whatsapp.replace(/[^\d+]/g, ""));
 
   async function submit() {
+    if (!whatsappOk) {
+      onNotice("Enter a valid WhatsApp number.");
+      return;
+    }
+    localStorage.setItem("nb_whatsapp", whatsapp);
     if (!api) {
       setStep(4);
       return;
@@ -816,6 +825,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
           serviceId: service.id,
           serviceGroup: category?.name,
           serviceName: service.name,
+          whatsapp,
           description: brief,
         }),
       });
@@ -882,6 +892,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
           serviceId: service.id,
           serviceGroup: category?.name,
           serviceName: service.name,
+          whatsapp,
           description: brief,
         }),
       });
@@ -956,6 +967,15 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
               {category?.name} · <b>{service?.name}</b> · {priceLabel(service)}
             </div>
             <label>
+              WhatsApp number
+              <input
+                inputMode="tel"
+                value={whatsapp}
+                onChange={(e) => setWhatsapp(e.target.value)}
+                placeholder="0788123456"
+              />
+            </label>
+            <label>
               Describe the service you need
               <textarea
                 rows="7"
@@ -978,6 +998,9 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
             </p>
             <p>
               <b>Catalogue price:</b> {priceLabel(service)}
+            </p>
+            <p>
+              <b>WhatsApp:</b> {whatsapp}
             </p>
             <p>
               <b>Project brief:</b> {brief}
@@ -1041,7 +1064,9 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
           {step < 3 ? (
             <button
               className="primary"
-              disabled={(step === 1 && !service) || (step === 2 && brief.trim().length < 10) || busy}
+              disabled={
+                (step === 1 && !service) || (step === 2 && (brief.trim().length < 10 || !whatsappOk)) || busy
+              }
               onClick={() => setStep(step + 1)}
             >
               Continue →
@@ -1061,13 +1086,15 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   );
 }
 
-function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, tab, setTab }) {
+function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, tab, setTab, focusRequest, onFocusHandled }) {
   const [selected, setSelected] = useState(null);
   const [proposed, setProposed] = useState("");
   const [reason, setReason] = useState("");
   const [edit, setEdit] = useState({});
   const [phone, setPhone] = useState(localStorage.getItem("nb_phone") || "");
   const [paying, setPaying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState("");
   const current = requests.find((x) => x.id === selected);
 
   function select(r) {
@@ -1083,6 +1110,14 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
       imageUrl: "",
     });
   }
+
+  useEffect(() => {
+    if (!focusRequest) return;
+    const target = requests.find((x) => x.id === focusRequest);
+    if (target) select(target);
+    if (onFocusHandled) onFocusHandled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusRequest, requests]);
 
   async function negotiate() {
     try {
@@ -1116,6 +1151,8 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
   }
 
   async function save() {
+    setSaving(true);
+    setSaveMsg("");
     try {
       await api(`/api/admin/requests/${current.id}`, {
         method: "PATCH",
@@ -1125,9 +1162,13 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
         }),
       });
       await refresh();
+      setSaveMsg("Saved. The client was notified by email and in-app.");
       onNotice("Service updated and client notified.");
     } catch (e) {
+      setSaveMsg(e.message);
       onNotice(e.message);
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -1223,6 +1264,11 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
                   Agreed price:{" "}
                   <b>{current.agreedPrice == null ? "Awaiting agreement" : money(current.agreedPrice)}</b>
                 </p>
+                {current.whatsapp && (
+                  <p>
+                    WhatsApp: <b>{current.whatsapp}</b>
+                  </p>
+                )}
                 {current.payments?.[0] && (
                   <p>
                     Payment: <b>{pretty(current.payments[0].status)}</b> · {money(current.payments[0].amount)}
@@ -1384,8 +1430,9 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
                       onChange={(e) => setEdit({ ...edit, reportTitle: e.target.value })}
                     />
                   </label>
-                  <button className="primary" onClick={save}>
-                    Save update & notify client
+                  {saveMsg && <p className={saveMsg.indexOf("Saved") === 0 ? "hint" : "formerror"}>{saveMsg}</p>}
+                  <button className="primary" onClick={save} disabled={saving}>
+                    {saving ? "Saving…" : "Save update & notify client"}
                   </button>
                 </>
               )}

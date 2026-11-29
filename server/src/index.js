@@ -151,7 +151,100 @@ function verifyBenixSignature(req) {
   return received.length === expected.length && crypto.timingSafeEqual(Buffer.from(received), Buffer.from(expected));
 }
 
-async function sendEmail(to, subject, text) {
+const escapeHtml = (value) =>
+  String(value == null ? "" : value).replace(/[&<>"']/g, (char) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char])
+  );
+
+function emailLayout(title, content) {
+  return `<!doctype html>
+<html>
+  <body style="margin:0;padding:0;background:#f5f8fc;font-family:Arial,Helvetica,sans-serif;color:#172b42;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f8fc;padding:24px 12px;">
+      <tr><td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e2eaf1;border-radius:14px;overflow:hidden;">
+          <tr><td style="background:#102a4c;padding:24px 28px;">
+            <div style="font-size:22px;font-weight:800;letter-spacing:2px;color:#ffffff;">NEBELURW</div>
+            <div style="font-size:10px;letter-spacing:2px;color:#a6e1e4;margin-top:4px;">CREATIVE • DIGITAL • TECHNOLOGY</div>
+          </td></tr>
+          <tr><td style="padding:28px;">
+            <h1 style="margin:0 0 16px;font-size:20px;line-height:1.3;color:#102a4c;">${escapeHtml(title)}</h1>
+            ${content}
+          </td></tr>
+          <tr><td style="background:#0d2138;padding:18px 28px;color:#b9c9d8;font-size:11px;line-height:1.7;">
+            NebeluRw Co. Ltd · benirabok@gmail.com · 0783987223 · www.benix.space
+          </td></tr>
+        </table>
+      </td></tr>
+    </table>
+  </body>
+</html>`;
+}
+
+function updateEmailText(request, updated, body) {
+  return [
+    `Project update for ${request.reference}`,
+    `Service: ${request.serviceName}`,
+    `Status: ${String(updated.status || "").replaceAll("_", " ")}`,
+    updated.agreedPrice != null ? `Agreed amount: ${money(updated.agreedPrice)}` : "",
+    updated.decisionNote ? `Note: ${updated.decisionNote}` : "",
+    body.updateTitle ? `Progress: ${body.updateTitle}` : "",
+    body.updateMessage ? `Message: ${body.updateMessage}` : "",
+    body.imageUrl ? `Image: ${body.imageUrl}` : "",
+    updated.reportUrl ? `Report: ${updated.reportUrl}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function updateEmailHtml(request, updated, body) {
+  const rows = [
+    ["Reference", request.reference],
+    ["Service", request.serviceName],
+    ["Status", String(updated.status || "").replaceAll("_", " ")],
+    ["Agreed amount", updated.agreedPrice != null ? money(updated.agreedPrice) : ""],
+    ["Quotation / note", updated.decisionNote || ""],
+    ["Progress", body.updateTitle || ""],
+    ["Message", body.updateMessage || ""],
+  ].filter(([, value]) => value);
+  const rowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:7px 0;color:#73869a;font-size:12px;width:150px;vertical-align:top;">${escapeHtml(
+          label
+        )}</td><td style="padding:7px 0;color:#172b42;font-size:13px;font-weight:600;line-height:1.5;">${escapeHtml(
+          value
+        )}</td></tr>`
+    )
+    .join("");
+  const buttons = [];
+  if (body.imageUrl) {
+    buttons.push(
+      `<a href="${escapeHtml(
+        body.imageUrl
+      )}" style="display:inline-block;margin:4px 8px 4px 0;padding:10px 16px;border-radius:8px;background:#1769aa;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;">View progress image</a>`
+    );
+  }
+  if (updated.reportUrl) {
+    buttons.push(
+      `<a href="${escapeHtml(
+        updated.reportUrl
+      )}" style="display:inline-block;margin:4px 8px 4px 0;padding:10px 16px;border-radius:8px;background:#f2b63d;color:#102a4c;font-size:13px;font-weight:700;text-decoration:none;">Open final report</a>`
+    );
+  }
+  return emailLayout(
+    `Project update — ${request.reference}`,
+    `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Hello${
+      request.user?.name ? " " + escapeHtml(request.user.name) : ""
+    },</p>
+     <p style="margin:0 0 18px;font-size:14px;line-height:1.6;">NebeluRw has an update on your project.</p>
+     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef2f6;border-bottom:1px solid #eef2f6;">${rowsHtml}</table>
+     ${buttons.length ? `<div style="margin-top:18px;">${buttons.join("")}</div>` : ""}
+     <p style="margin:18px 0 0;font-size:13px;line-height:1.6;color:#73869a;">You can also follow this update in your client dashboard.</p>`
+  );
+}
+
+async function sendEmail(to, subject, text, html) {
   if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM) {
     if (isProd) throw new Error("Resend is not configured");
     console.log(`[dev email] to=${to} subject=${subject}\n${text}`);
@@ -163,7 +256,7 @@ async function sendEmail(to, subject, text) {
       Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ from: process.env.RESEND_FROM, to: [to], subject, text }),
+    body: JSON.stringify({ from: process.env.RESEND_FROM, to: [to], subject, text, ...(html ? { html } : {}) }),
   });
   if (!response.ok) {
     const detail = await response.text();
@@ -272,7 +365,16 @@ async function auth(req, res, next) {
 const admin = (req, res, next) =>
   req.admin ? next() : res.status(403).json({ error: "Admin access required." });
 
-app.get("/api/health", (_, res) => res.json({ ok: true }));
+app.get("/api/health", (_, res) =>
+  res.json({
+    ok: true,
+    config: {
+      benixpay: !!process.env.BENIXPAY_SECRET_KEY,
+      benixpayWebhook: !!process.env.BENIXPAY_WEBHOOK_SECRET,
+      resend: !!(process.env.RESEND_API_KEY && process.env.RESEND_FROM),
+    },
+  })
+);
 app.get("/api/catalogue", async (_, res) => {
   try {
     const categories = await db.serviceCategory.findMany({
@@ -342,10 +444,25 @@ app.post("/api/webhooks/benixpay", async (req, res) => {
           message: `Payment of ${money(payment.amount)} was received through BenixPay. Thank you.`,
         },
       });
+      await notifyUser(
+        payment.userId,
+        "PAYMENT",
+        "Payment received",
+        `We received ${money(payment.amount)} for ${payment.request.reference}.`,
+        payment.requestId
+      );
       sendEmail(
         payment.request.user.email,
         "NebeluRw payment received",
-        `We received your payment of ${money(payment.amount)} for request ${payment.request.reference} (BenixPay reference ${payment.reference}).`
+        `We received your payment of ${money(payment.amount)} for request ${payment.request.reference} (BenixPay reference ${payment.reference}).`,
+        emailLayout(
+          "Payment received",
+          `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">We received your payment of <b>${escapeHtml(
+            money(payment.amount)
+          )}</b> for request <b>${escapeHtml(payment.request.reference)}</b>.</p><p style="margin:0 0 12px;font-size:14px;line-height:1.6;">BenixPay reference: ${escapeHtml(
+            payment.reference
+          )}</p><p style="margin:0;font-size:14px;line-height:1.6;">Thank you for choosing NebeluRw.</p>`
+        )
       ).catch((err) => console.error("payment email failed", err.message));
       sendEmail(
         ADMIN_EMAIL,
@@ -677,6 +794,10 @@ app.post("/api/requests", auth, async (req, res) => {
     if (String(body.description || "").trim().length < 10) {
       return res.status(400).json({ error: "Describe your project in at least 10 characters." });
     }
+    const whatsapp = String(body.whatsapp || "").replace(/[^\d+]/g, "");
+    if (!/^\+?\d{9,15}$/.test(whatsapp)) {
+      return res.status(400).json({ error: "Enter a valid WhatsApp number." });
+    }
     const created = await db.serviceRequest.create({
       data: {
         reference: ref(),
@@ -686,6 +807,7 @@ app.post("/api/requests", auth, async (req, res) => {
         serviceName: service.name,
         cataloguePrice: service.price ?? 0,
         description: body.description,
+        whatsapp,
         activities: {
           create: { title: "Request submitted", message: "Your request has been received by NebeluRw." },
         },
@@ -694,19 +816,29 @@ app.post("/api/requests", auth, async (req, res) => {
     sendEmail(
       req.user.email,
       "NebeluRw request received",
-      `Your request ${created.reference} was submitted. You can track it in your dashboard.`
+      `Your request ${created.reference} was submitted. You can track it in your dashboard.`,
+      emailLayout(
+        "Request received",
+        `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Hello${
+          req.user.name ? " " + escapeHtml(req.user.name) : ""
+        },</p><p style="margin:0 0 12px;font-size:14px;line-height:1.6;">We received your request <b>${escapeHtml(
+          created.reference
+        )}</b> for <b>${escapeHtml(
+          service.name
+        )}</b>.</p><p style="margin:0;font-size:14px;line-height:1.6;">Our team will review it and update you by email and in your dashboard.</p>`
+      )
     ).catch((err) => console.error("request email failed", err.message));
     await notifyAdmin(
       "REQUEST_SUBMITTED",
       "New service request",
-      `${created.reference}: ${service.name} from ${req.user.email}.`,
+      `${created.reference}: ${service.name} from ${req.user.email} (${whatsapp}).`,
       created.id
     );
     if (ADMIN_EMAIL) {
       sendEmail(
         ADMIN_EMAIL,
         `New NebeluRw service request ${created.reference}`,
-        `Client: ${req.user.email}\nService: ${service.name} (${service.category.name})\nCatalogue price: ${
+        `Client: ${req.user.email}\nWhatsApp: ${whatsapp}\nService: ${service.name} (${service.category.name})\nCatalogue price: ${
           service.price ? money(service.price) : "Request a quotation"
         }\n\n${String(body.description).trim()}\n\nOpen the admin dashboard to review this request.`
       ).catch((err) => console.error("admin request email failed", err.message));
@@ -868,12 +1000,29 @@ app.post("/api/admin/negotiations/:id/decision", auth, admin, async (req, res) =
             : `Proposal declined. ${adminNote}`,
       },
     });
+    const decisionText =
+      decision === "APPROVED"
+        ? `Your proposal was approved at ${money(approvedAmount)}.`
+        : `Your proposal was declined. ${adminNote}`;
+    await notifyUser(
+      negotiation.request.userId,
+      "NEGOTIATION",
+      "Price proposal updated",
+      decisionText,
+      negotiation.requestId
+    );
     sendEmail(
       negotiation.request.user.email,
       "NebeluRw price proposal update",
-      decision === "APPROVED"
-        ? `Your proposal was approved at ${money(approvedAmount)}.`
-        : `Your proposal was declined. ${adminNote}`
+      decisionText,
+      emailLayout(
+        "Price proposal update",
+        `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Your price proposal for ${escapeHtml(
+          negotiation.request.reference
+        )} was ${decision === "APPROVED" ? "approved" : "declined"}.</p><p style="margin:0;font-size:14px;line-height:1.6;">${escapeHtml(
+          decisionText
+        )}</p>`
+      )
     ).catch((err) => console.error("decision email failed", err.message));
     res.json(updated);
   } catch (err) {
@@ -926,10 +1075,18 @@ app.patch("/api/admin/requests/:id", auth, admin, async (req, res) => {
         },
       });
     }
+    await notifyUser(
+      existing.userId,
+      "REQUEST_UPDATE",
+      body.updateTitle || "Project update",
+      `${existing.reference}: ${body.updateMessage || "Your request was updated."}`,
+      existing.id
+    );
     sendEmail(
       existing.user.email,
-      "NebeluRw service update",
-      `Request ${existing.reference} has been updated. Status: ${updated.status}.`
+      `NebeluRw project update ${existing.reference}`,
+      updateEmailText(existing, updated, body),
+      updateEmailHtml(existing, updated, body)
     ).catch((err) => console.error("status email failed", err.message));
     res.json(updated);
   } catch (err) {

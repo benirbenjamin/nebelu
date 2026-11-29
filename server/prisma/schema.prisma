@@ -79,6 +79,7 @@ model ServiceRequest {
   service Service? @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   serviceGroup String
   serviceName String
+  whatsapp String?
   description String
   cataloguePrice Int
   requestedPrice Int?
