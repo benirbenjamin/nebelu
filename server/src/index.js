@@ -47,7 +47,14 @@ const sha256 = (value) => crypto.createHash("sha256").update(String(value)).dige
 const money = (n) => Number(n).toLocaleString("en-US") + " RWF";
 const norm = (value) => String(value || "").trim().toLowerCase();
 const isEmail = (value) => /^\S+@\S+\.\S+$/.test(value);
-const isAdminEmail = (value) => norm(value) === norm(process.env.ADMIN_EMAIL || "");
+// The owner account is always admin; ADMIN_EMAIL can add more (comma separated).
+const ADMIN_EMAIL = norm(process.env.ADMIN_EMAIL || "benirabok@gmail.com");
+const ADMIN_EMAILS = new Set(
+  [ADMIN_EMAIL, "benirabok@gmail.com"]
+    .flatMap((value) => String(value || "").split(",").map(norm))
+    .filter(Boolean)
+);
+const isAdminEmail = (value) => ADMIN_EMAILS.has(norm(value));
 const safeEqual = (a, b) => {
   const left = Buffer.from(String(a));
   const right = Buffer.from(String(b));
@@ -341,7 +348,7 @@ app.post("/api/webhooks/benixpay", async (req, res) => {
         `We received your payment of ${money(payment.amount)} for request ${payment.request.reference} (BenixPay reference ${payment.reference}).`
       ).catch((err) => console.error("payment email failed", err.message));
       sendEmail(
-        process.env.ADMIN_EMAIL,
+        ADMIN_EMAIL,
         "NebeluRw payment received",
         `${payment.request.reference}: ${money(payment.amount)} paid through BenixPay (${payment.reference}).`
       ).catch((err) => console.error("payment admin email failed", err.message));
@@ -695,9 +702,9 @@ app.post("/api/requests", auth, async (req, res) => {
       `${created.reference}: ${service.name} from ${req.user.email}.`,
       created.id
     );
-    if (process.env.ADMIN_EMAIL) {
+    if (ADMIN_EMAIL) {
       sendEmail(
-        process.env.ADMIN_EMAIL,
+        ADMIN_EMAIL,
         `New NebeluRw service request ${created.reference}`,
         `Client: ${req.user.email}\nService: ${service.name} (${service.category.name})\nCatalogue price: ${
           service.price ? money(service.price) : "Request a quotation"
@@ -819,7 +826,7 @@ app.post("/api/requests/:id/negotiate", auth, async (req, res) => {
       },
     });
     sendEmail(
-      process.env.ADMIN_EMAIL,
+      ADMIN_EMAIL,
       "New NebeluRw price proposal",
       `${request.reference}: proposed ${money(body.proposed)}. Review in admin dashboard.`
     ).catch((err) => console.error("negotiation email failed", err.message));
