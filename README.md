@@ -6,7 +6,8 @@ React + Vite frontend and Express API deployed together on **Vercel**, with Pris
 1. Push this repository to GitHub and import `benirbenjamin/nebelu` into Vercel.
 2. Set the project root to the repository root. Framework: Vite. Build command: `npm run build`; output: `dist`.
 3. Add environment variables in Vercel: `DATABASE_URL` (managed PostgreSQL connection string, e.g. Neon or Supabase), `JWT_SECRET` (long random secret), `ADMIN_EMAIL=benirabok@gmail.com`, `RESEND_API_KEY`, `RESEND_FROM` (a sender on a domain verified in Resend), and `OTP_TTL_MINUTES=10`. Optional: `SESSION_TTL` (default `7d`), `REMEMBER_SESSION_TTL` (default `30d`), `DEVICE_TTL_DAYS` (default `180`).
-   For payments add `BENIXPAY_SECRET_KEY` and `BENIXPAY_WEBHOOK_SECRET`. Optional: `BENIXPAY_BASE_URL` (default `https://www.benix.space`) and `APP_URL` (used to build the checkout return URL; defaults to the request host).
+   For payments add `BENIXPAY_SECRET_KEY` and `BENIXPAY_WEBHOOK_SECRET`. Optional: `BENIXPAY_BASE_URL` (default `https://www.benix.space`) and `APP_URL` (used to build checkout and invoice links; defaults to the request host).
+   For the automatic monthly report set `CRON_SECRET` (Vercel Cron sends it as `Authorization: Bearer <CRON_SECRET>`). Without it, the automatic cron endpoint is disabled; the admin can still send the report manually from Settings.
    The frontend calls the API on the same origin (`/api`). Only set `VITE_API_URL` at build time if the API is deployed on a different domain.
 4. The build runs `prisma generate`, `prisma db push` and the catalogue seed automatically. New tables/columns are applied on every deploy, and the catalogue is seeded only when the `Service` table is empty (so admin edits are never overwritten). This requires `DATABASE_URL` to be available at build time (it is when set for Production in Vercel). To run manually: `npm run db:deploy` then `npm run db:seed`.
 5. Deploy. Frontend calls `/api` on the same Vercel domain. Remove any `VITE_API_URL` left over from earlier setups; only set it if the API is on a different domain.
@@ -25,6 +26,11 @@ React + Vite frontend and Express API deployed together on **Vercel**, with Pris
 - Password reset by emailed code.
 - BenixPay merchant checkout: clients pay for a request from the dashboard and signed webhooks mark the payment as paid.
 - Admin in-app notifications (bell with unread badge) and an email to `ADMIN_EMAIL` whenever a client submits a booking.
+- Admin **Overview** with revenue analytics and a 6-month chart, **Transactions**, **Users**, **Service catalogue** and **Settings** tabs.
+- Admin can email an individual client, open WhatsApp with a prefilled message, enable/disable accounts and keep internal notes.
+- Admin can create a request on behalf of a client (with email, name, WhatsApp, service, price and status); the client account and invoice are created automatically.
+- Branded HTML invoices: emailed when an order is placed and again when payment is confirmed; clients and admins can open/download (print to PDF) an invoice, and admins can export invoices to CSV.
+- Automatic monthly analytics report emailed to the admin on the 1st of each month (and a "send now" button).
 - Client dashboard with request history, progress timeline, price proposals, decisions and report links.
 - Admin dashboard determined server-side by `ADMIN_EMAIL`; update service status, agreed amount, notes and report/image URLs.
 - Resend sends verification codes and request/price/status notifications.

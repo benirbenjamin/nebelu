@@ -1829,7 +1829,8 @@ app.post("/api/admin/monthly-report", auth, admin, async (req, res) => {
 
 app.get("/api/cron/monthly-report", async (req, res) => {
   const secret = process.env.CRON_SECRET;
-  if (secret && req.headers.authorization !== `Bearer ${secret}`) {
+  if (!secret) return res.status(503).json({ error: "CRON_SECRET is not configured." });
+  if (req.headers.authorization !== `Bearer ${secret}`) {
     return res.status(401).json({ error: "Unauthorized" });
   }
   try {
