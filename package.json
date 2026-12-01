@@ -6,10 +6,10 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "prisma generate --schema server/prisma/schema.prisma && prisma db push --schema server/prisma/schema.prisma --skip-generate && node server/prisma/seed.js && vite build",
+    "build": "prisma generate --schema server/prisma/schema.prisma && prisma db push --schema server/prisma/schema.prisma --skip-generate --accept-data-loss && node server/prisma/seed.js && vite build",
     "start": "node server/src/index.js",
-    "db:push": "prisma db push --schema server/prisma/schema.prisma",
-    "db:deploy": "prisma db push --schema server/prisma/schema.prisma --skip-generate",
+    "db:push": "prisma db push --schema server/prisma/schema.prisma --accept-data-loss",
+    "db:deploy": "prisma db push --schema server/prisma/schema.prisma --skip-generate --accept-data-loss",
     "db:seed": "node server/prisma/seed.js"
   },
   "dependencies": {
