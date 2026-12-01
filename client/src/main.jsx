@@ -10,6 +10,7 @@ const SESSION_KEY = "nb_token";
 const DEVICE_KEY = "nb_device";
 
 const money = (n) => (n === 0 ? "Custom quotation" : Number(n).toLocaleString("en-US") + " RWF");
+const rwf = (n) => Number(n || 0).toLocaleString("en-US") + " RWF";
 const priceLabel = (s) => {
   if (!s || s.price == null || s.price === 0) return "Request a quotation";
   const base = Number(s.price).toLocaleString("en-US") + " RWF";
@@ -110,6 +111,23 @@ function App() {
     } catch (e) {
       setNotice(e.message);
     }
+  }
+
+  async function download(path, filename) {
+    const res = await fetch(API + path, { headers: token ? { Authorization: "Bearer " + token } : {} });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || "Download failed");
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   }
 
   function logout() {
@@ -368,6 +386,7 @@ function App() {
               setTab={setDashboardTab}
               focusRequest={focusRequest}
               onFocusHandled={() => setFocusRequest(null)}
+              download={download}
             />
           )}
         </>
@@ -1086,7 +1105,7 @@ function Booking({ cat, api, onSession, onNotice, onDone }) {
   );
 }
 
-function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, tab, setTab, focusRequest, onFocusHandled }) {
+function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, tab, setTab, focusRequest, onFocusHandled, download }) {
   const [selected, setSelected] = useState(null);
   const [proposed, setProposed] = useState("");
   const [reason, setReason] = useState("");
@@ -1095,6 +1114,7 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
   const [paying, setPaying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
+  const [showCreate, setShowCreate] = useState(false);
   const current = requests.find((x) => x.id === selected);
 
   function select(r) {
@@ -1172,6 +1192,15 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
     }
   }
 
+  async function sendInvoice(request) {
+    try {
+      await api(`/api/admin/requests/${request.id}/invoice/send`, { method: "POST" });
+      onNotice(`Invoice sent to ${request.user?.email || "the client"}.`);
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
   async function pay() {
     setPaying(true);
     try {
@@ -1202,16 +1231,22 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
 
       {admin && (
         <div className="tabs">
-          <button className={tab === "orders" ? "on" : ""} onClick={() => setTab("orders")}>
-            Orders
-          </button>
-          <button className={tab === "catalogue" ? "on" : ""} onClick={() => setTab("catalogue")}>
-            Service catalogue
-          </button>
+          {[
+            ["overview", "Overview"],
+            ["orders", "Orders"],
+            ["transactions", "Transactions"],
+            ["users", "Users"],
+            ["catalogue", "Service catalogue"],
+            ["settings", "Settings"],
+          ].map(([key, label]) => (
+            <button key={key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>
+              {label}
+            </button>
+          ))}
         </div>
       )}
 
-      {admin && (
+      {admin && tab === "orders" && (
         <div className="stats">
           {["total", "pending", "inProgress", "completed"].map((k) => (
             <div key={k}>
@@ -1228,8 +1263,34 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
         </button>
       )}
 
-      {admin && tab === "catalogue" ? (
+      {admin && tab === "orders" && (
+        <div className="admincreate">
+          <button className="primary" onClick={() => setShowCreate((value) => !value)}>
+            <Plus /> {showCreate ? "Close new request" : "New request for client"}
+          </button>
+          {showCreate && (
+            <AdminCreateRequest
+              api={api}
+              onNotice={onNotice}
+              onDone={() => {
+                setShowCreate(false);
+                refresh();
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {admin && tab === "overview" ? (
+        <AdminOverview api={api} onNotice={onNotice} />
+      ) : admin && tab === "transactions" ? (
+        <AdminTransactions api={api} onNotice={onNotice} download={download} />
+      ) : admin && tab === "users" ? (
+        <AdminUsers api={api} onNotice={onNotice} />
+      ) : admin && tab === "catalogue" ? (
         <CatalogueManager api={api} onNotice={onNotice} />
+      ) : admin && tab === "settings" ? (
+        <AdminSettings api={api} onNotice={onNotice} />
       ) : (
       <div className="dashgrid">
         <section className="box">
@@ -1274,9 +1335,46 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
                     Payment: <b>{pretty(current.payments[0].status)}</b> · {money(current.payments[0].amount)}
                   </p>
                 )}
+                {current.invoiceToken && (
+                  <p>
+                    Invoice: <b>{current.invoiceNumber}</b> ·{" "}
+                    {current.invoicePaidAt || current.payments?.some((p) => p.status === "PAID")
+                      ? "Paid"
+                      : "Awaiting payment"}
+                  </p>
+                )}
               </div>
               <h4>Project brief</h4>
               <p>{current.description}</p>
+              <div className="inlineactions">
+                {current.whatsapp && (
+                  <a
+                    className="ghostbtn"
+                    href={`https://wa.me/${String(current.whatsapp).replace(/[^\d]/g, "")}?text=${encodeURIComponent(
+                      `Hello from NebeluRw regarding ${current.reference}.`
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    WhatsApp client
+                  </a>
+                )}
+                {current.invoiceToken && (
+                  <a
+                    className="ghostbtn"
+                    href={`${API}/api/invoices/${current.invoiceToken}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    Open invoice
+                  </a>
+                )}
+                {admin && current.invoiceToken && (
+                  <button className="ghostbtn" onClick={() => sendInvoice(current)}>
+                    Send invoice by email
+                  </button>
+                )}
+              </div>
 
               {!admin &&
                 (() => {
@@ -1465,6 +1563,444 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
       </div>
       )}
     </main>
+  );
+}
+
+function AdminOverview({ api, onNotice }) {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      setData(await api("/api/admin/analytics"));
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function sendReport() {
+    setBusy(true);
+    try {
+      await api("/api/admin/monthly-report", { method: "POST" });
+      onNotice("Monthly report sent to the admin email.");
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!data) return <p>Loading analytics…</p>;
+  const maxRevenue = Math.max(1, ...data.series.map((s) => s.revenue));
+
+  return (
+    <div className="overview">
+      <div className="metricgrid">
+        <div className="metric"><small>Revenue (all time)</small><b>{rwf(data.revenue.total)}</b></div>
+        <div className="metric"><small>Revenue this month</small><b>{rwf(data.revenue.thisMonth)}</b></div>
+        <div className="metric"><small>Total users</small><b>{data.totalUsers}</b><span>+{data.newUsersMonth} this month</span></div>
+        <div className="metric"><small>Total requests</small><b>{data.totalRequests}</b><span>+{data.requestsMonth} this month</span></div>
+        <div className="metric"><small>Paid payments</small><b>{data.payments.paid}</b></div>
+        <div className="metric"><small>Pending</small><b>{data.payments.pending}</b></div>
+        <div className="metric"><small>Failed / cancelled</small><b>{data.payments.failed}</b></div>
+      </div>
+
+      <section className="box">
+        <div className="boxhead">
+          <h3>Revenue, last 6 months</h3>
+          <button className="ghostbtn" onClick={sendReport} disabled={busy}>
+            {busy ? "Sending…" : "Send monthly report"}
+          </button>
+        </div>
+        <div className="bars">
+          {data.series.map((s) => (
+            <div className="barcol" key={s.month}>
+              <span className="barvalue">{s.revenue ? Math.round(s.revenue).toLocaleString("en-US") : ""}</span>
+              <div
+                className="bar"
+                style={{ height: `${Math.max(4, (s.revenue / maxRevenue) * 100)}%` }}
+                title={`${s.month}: ${rwf(s.revenue)}`}
+              />
+              <small>{s.month.slice(5)}/{s.month.slice(2, 4)}</small>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="box">
+        <h3>Top services</h3>
+        {data.topServices.length ? (
+          data.topServices.map((s) => (
+            <div className="listrow" key={s.serviceName}>
+              <span>{s.serviceName}</span>
+              <b>{s._count._all}</b>
+            </div>
+          ))
+        ) : (
+          <p className="hint">No requests yet.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function AdminTransactions({ api, onNotice, download }) {
+  const [payments, setPayments] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      const query = status ? `?status=${encodeURIComponent(status)}` : "";
+      const [pays, invs] = await Promise.all([
+        api(`/api/admin/payments${query}`),
+        api("/api/admin/invoices"),
+      ]);
+      setPayments(pays);
+      setInvoices(invs);
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  async function exportCsv() {
+    setBusy(true);
+    try {
+      await download("/api/admin/invoices.csv", "nebelurw-invoices.csv");
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendInvoice(invoice) {
+    try {
+      await api(`/api/admin/requests/${invoice.id}/invoice/send`, { method: "POST" });
+      onNotice(`Invoice sent to ${invoice.clientEmail}.`);
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  return (
+    <div className="adminops">
+      <section className="box">
+        <div className="boxhead">
+          <h3>Transactions</h3>
+          <div className="boxactions">
+            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="">All statuses</option>
+              <option value="PAID">Paid</option>
+              <option value="PENDING">Pending</option>
+              <option value="FAILED">Failed</option>
+              <option value="CANCELLED">Cancelled</option>
+            </select>
+            <button className="ghostbtn" onClick={load}>Refresh</button>
+          </div>
+        </div>
+        <div className="tablewrap">
+          <table className="datatable">
+            <thead><tr><th>Date</th><th>Client</th><th>Order</th><th>Amount</th><th>Status</th><th>Method</th><th></th></tr></thead>
+            <tbody>
+              {payments.map((p) => (
+                <tr key={p.id}>
+                  <td>{new Date(p.createdAt).toLocaleDateString()}</td>
+                  <td>{p.request?.user?.email}<br/><small>{p.request?.user?.name || ""}</small></td>
+                  <td>{p.request?.reference}<br/><small>{p.reference}</small></td>
+                  <td>{rwf(p.amount)}</td>
+                  <td><span className={`pill ${String(p.status).toLowerCase()}`}>{pretty(p.status)}</span></td>
+                  <td>{p.method || p.mode || "—"}</td>
+                  <td>{p.request?.invoiceToken && <a className="ghostbtn" href={`${API}/api/invoices/${p.request.invoiceToken}`} target="_blank" rel="noreferrer">Invoice</a>}</td>
+                </tr>
+              ))}
+              {!payments.length && <tr><td colSpan="7">No transactions yet.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="box">
+        <div className="boxhead">
+          <h3>Invoices</h3>
+          <button className="ghostbtn" onClick={exportCsv} disabled={busy}>{busy ? "Exporting…" : "Export CSV"}</button>
+        </div>
+        <div className="tablewrap">
+          <table className="datatable">
+            <thead><tr><th>Invoice</th><th>Client</th><th>Service</th><th>Amount</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              {invoices.map((inv) => (
+                <tr key={inv.id}>
+                  <td>{inv.invoiceNumber}</td>
+                  <td>{inv.clientEmail}<br/><small>{inv.clientName || ""}</small></td>
+                  <td>{inv.serviceName}</td>
+                  <td>{rwf(inv.amount)}</td>
+                  <td><span className={`pill ${inv.paid ? "paid" : "pending"}`}>{inv.paid ? "Paid" : "Unpaid"}</span></td>
+                  <td className="rowactions">
+                    <a className="ghostbtn" href={`${API}/api/invoices/${inv.invoiceToken}`} target="_blank" rel="noreferrer">Open</a>
+                    <button className="ghostbtn" onClick={() => sendInvoice(inv)}>Email</button>
+                    {inv.whatsapp && (
+                      <a className="ghostbtn" href={`https://wa.me/${String(inv.whatsapp).replace(/[^\d]/g, "")}`} target="_blank" rel="noreferrer">WhatsApp</a>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AdminUsers({ api, onNotice }) {
+  const [users, setUsers] = useState([]);
+  const [notesDraft, setNotesDraft] = useState({});
+  const [compose, setCompose] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function load() {
+    try {
+      setUsers(await api("/api/admin/users"));
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function toggleActive(user) {
+    try {
+      await api(`/api/admin/users/${user.id}`, { method: "PATCH", body: JSON.stringify({ active: !user.active }) });
+      await load();
+      onNotice(user.active ? "User disabled." : "User enabled.");
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  async function saveNotes(user) {
+    try {
+      await api(`/api/admin/users/${user.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ notes: notesDraft[user.id] ?? user.notes ?? "" }),
+      });
+      await load();
+      onNotice("Notes saved.");
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  async function sendEmail(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("/api/admin/email", { method: "POST", body: JSON.stringify(compose) });
+      onNotice(`Email sent to ${compose.email}.`);
+      setCompose(null);
+    } catch (error) {
+      onNotice(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="adminops">
+      {compose && (
+        <form className="box adminform" onSubmit={sendEmail}>
+          <h4>Email {compose.email}</h4>
+          <label>Subject<input required value={compose.subject} onChange={(e) => setCompose({ ...compose, subject: e.target.value })} /></label>
+          <label>Message<textarea rows="5" required value={compose.message} onChange={(e) => setCompose({ ...compose, message: e.target.value })} /></label>
+          <div className="actions">
+            <button type="button" onClick={() => setCompose(null)}>Cancel</button>
+            <button className="primary" disabled={busy}>{busy ? "Sending…" : "Send email"}</button>
+          </div>
+        </form>
+      )}
+
+      <section className="box">
+        <div className="boxhead">
+          <h3>Users ({users.length})</h3>
+          <button className="ghostbtn" onClick={load}>Refresh</button>
+        </div>
+        <div className="tablewrap">
+          <table className="datatable">
+            <thead><tr><th>User</th><th>Requests</th><th>Spent</th><th>Status</th><th>Notes</th><th>Actions</th></tr></thead>
+            <tbody>
+              {users.map((user) => (
+                <tr key={user.id}>
+                  <td><b>{user.name || user.email}</b><br/><small>{user.email}</small></td>
+                  <td>{user.requests}</td>
+                  <td>{rwf(user.spent)}</td>
+                  <td><span className={`pill ${user.active ? "paid" : "failed"}`}>{user.active ? "Active" : "Disabled"}</span></td>
+                  <td>
+                    <input
+                      value={notesDraft[user.id] ?? user.notes ?? ""}
+                      onChange={(e) => setNotesDraft({ ...notesDraft, [user.id]: e.target.value })}
+                      placeholder="Internal note"
+                    />
+                    <button className="ghostbtn" onClick={() => saveNotes(user)}>Save</button>
+                  </td>
+                  <td className="rowactions">
+                    <button className="ghostbtn" onClick={() => setCompose({ email: user.email, subject: "Message from NebeluRw", message: "" })}>Email</button>
+                    {user.whatsapp && (
+                      <a className="ghostbtn" href={`https://wa.me/${String(user.whatsapp).replace(/[^\d]/g, "")}`} target="_blank" rel="noreferrer">WhatsApp</a>
+                    )}
+                    <button className="ghostbtn" onClick={() => toggleActive(user)}>{user.active ? "Disable" : "Enable"}</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function AdminSettings({ api, onNotice }) {
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api("/api/admin/settings")
+      .then(setSettings)
+      .catch((e) => onNotice(e.message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const saved = await api("/api/admin/settings", { method: "PUT", body: JSON.stringify(settings) });
+      setSettings(saved);
+      onNotice("Settings saved.");
+    } catch (error) {
+      onNotice(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendReport() {
+    setBusy(true);
+    try {
+      await api("/api/admin/monthly-report", { method: "POST" });
+      onNotice("Monthly report sent to the admin email.");
+    } catch (e) {
+      onNotice(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!settings) return <p>Loading settings…</p>;
+
+  return (
+    <div className="adminops">
+      <form className="box adminform" onSubmit={save}>
+        <h3>Company settings</h3>
+        <p className="hint">Used in invoices, emails and the monthly report.</p>
+        <div className="two">
+          <label>Company name<input value={settings.companyName || ""} onChange={(e) => setSettings({ ...settings, companyName: e.target.value })} /></label>
+          <label>Email<input value={settings.email || ""} onChange={(e) => setSettings({ ...settings, email: e.target.value })} /></label>
+        </div>
+        <div className="two">
+          <label>Phone<input value={settings.phone || ""} onChange={(e) => setSettings({ ...settings, phone: e.target.value })} /></label>
+          <label>WhatsApp<input value={settings.whatsapp || ""} onChange={(e) => setSettings({ ...settings, whatsapp: e.target.value })} /></label>
+        </div>
+        <label>Website<input value={settings.website || ""} onChange={(e) => setSettings({ ...settings, website: e.target.value })} /></label>
+        <label>Invoice footer<textarea value={settings.invoiceFooter || ""} onChange={(e) => setSettings({ ...settings, invoiceFooter: e.target.value })} /></label>
+        <div className="actions"><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button></div>
+      </form>
+      <section className="box">
+        <h3>Monthly report</h3>
+        <p className="hint">Vercel sends this automatically on the 1st of each month. You can also send it now.</p>
+        <button className="ghostbtn" onClick={sendReport} disabled={busy}>Send monthly report now</button>
+      </section>
+    </div>
+  );
+}
+
+function AdminCreateRequest({ api, onNotice, onDone }) {
+  const [cat, setCat] = useState([]);
+  const [form, setForm] = useState({ email: "", name: "", whatsapp: "", serviceId: "", description: "", agreedPrice: "", status: "SUBMITTED" });
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    fetch(API + "/api/catalogue")
+      .then((r) => r.json())
+      .then((d) => setCat(Array.isArray(d) ? d : d.categories || []))
+      .catch(() => {});
+  }, []);
+
+  const services = cat.flatMap((c) => (c.services || []).map((s) => ({ ...s, categoryName: c.name })));
+
+  async function submit(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api("/api/admin/requests", {
+        method: "POST",
+        body: JSON.stringify({
+          ...form,
+          agreedPrice: form.agreedPrice === "" ? null : Number(form.agreedPrice),
+        }),
+      });
+      onNotice("Request created and invoice emailed to the client.");
+      setForm({ email: "", name: "", whatsapp: "", serviceId: "", description: "", agreedPrice: "", status: "SUBMITTED" });
+      onDone?.();
+    } catch (error) {
+      onNotice(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="box adminform" onSubmit={submit}>
+      <h3>New request for a client</h3>
+      <p className="hint">For clients who contact you outside the website. An account is created automatically and the invoice is emailed.</p>
+      <div className="two">
+        <label>Client email<input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+        <label>Client name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+      </div>
+      <div className="two">
+        <label>WhatsApp number<input required value={form.whatsapp} onChange={(e) => setForm({ ...form, whatsapp: e.target.value })} placeholder="0788123456" /></label>
+        <label>
+          Status
+          <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
+            {["SUBMITTED", "UNDER_REVIEW", "APPROVED", "IN_PROGRESS", "COMPLETED"].map((s) => <option key={s}>{s}</option>)}
+          </select>
+        </label>
+      </div>
+      <label>
+        Service
+        <select required value={form.serviceId} onChange={(e) => setForm({ ...form, serviceId: e.target.value })}>
+          <option value="">Select a service</option>
+          {services.map((s) => (
+            <option key={s.id} value={s.id}>{s.categoryName} — {s.name} ({priceLabel(s)})</option>
+          ))}
+        </select>
+      </label>
+      <label>Agreed price (RWF, optional)<input type="number" value={form.agreedPrice} onChange={(e) => setForm({ ...form, agreedPrice: e.target.value })} /></label>
+      <label>Project description<textarea rows="4" required value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+      <div className="actions"><button className="primary" disabled={busy}>{busy ? "Creating…" : "Create request & email invoice"}</button></div>
+    </form>
   );
 }
 

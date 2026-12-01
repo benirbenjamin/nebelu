@@ -156,7 +156,11 @@ const escapeHtml = (value) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char])
   );
 
-function emailLayout(title, content) {
+function emailLayout(title, content, settings) {
+  const s = settings || {};
+  const footer = `${escapeHtml(s.companyName || "NebeluRw Co. Ltd")} · ${escapeHtml(
+    s.email || "benirabok@gmail.com"
+  )} · ${escapeHtml(s.phone || "0783987223")} · ${escapeHtml(s.website || "www.benix.space")}`;
   return `<!doctype html>
 <html>
   <body style="margin:0;padding:0;background:#f5f8fc;font-family:Arial,Helvetica,sans-serif;color:#172b42;">
@@ -172,7 +176,7 @@ function emailLayout(title, content) {
             ${content}
           </td></tr>
           <tr><td style="background:#0d2138;padding:18px 28px;color:#b9c9d8;font-size:11px;line-height:1.7;">
-            NebeluRw Co. Ltd · benirabok@gmail.com · 0783987223 · www.benix.space
+            ${footer}
           </td></tr>
         </table>
       </td></tr>
@@ -265,6 +269,222 @@ async function sendEmail(to, subject, text, html) {
   return response.json();
 }
 
+const DEFAULT_SETTINGS = {
+  companyName: "NebeluRw Co. Ltd",
+  email: "benirabok@gmail.com",
+  phone: "0783987223",
+  whatsapp: "0783987223",
+  website: "www.benix.space",
+  invoiceFooter: "Thank you for choosing NebeluRw. Please contact us if you need anything else.",
+};
+
+async function getSettings() {
+  const settings = { ...DEFAULT_SETTINGS };
+  try {
+    const rows = await db.setting.findMany();
+    for (const row of rows) if (row.value) settings[row.key] = row.value;
+  } catch (error) {
+    console.error("Could not load settings", error.message);
+  }
+  return settings;
+}
+
+const invoiceAmount = (request) => request.agreedPrice ?? request.cataloguePrice;
+const isInvoicePaid = (request) =>
+  !!request.invoicePaidAt || (request.payments || []).some((payment) => payment.status === "PAID");
+
+async function newInvoiceNumber() {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const number = `INV-${new Date().getFullYear()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+    const exists = await db.serviceRequest.findUnique({ where: { invoiceNumber: number } });
+    if (!exists) return number;
+  }
+  return `INV-${Date.now().toString(36).toUpperCase()}`;
+}
+
+function invoicePageHtml(request, settings, paid) {
+  const amount = invoiceAmount(request);
+  const paidAt = paid ? request.invoicePaidAt || (request.payments || []).find((p) => p.status === "PAID")?.paidAt : null;
+  const issued = request.invoiceIssuedAt || request.createdAt;
+  const rows = [
+    ["Invoice number", request.invoiceNumber || "—"],
+    ["Order reference", request.reference],
+    ["Invoice date", new Date(issued).toLocaleDateString()],
+    ["Status", paid ? "PAID" : "AWAITING PAYMENT"],
+    ["Service", `${request.serviceName} (${request.serviceGroup})`],
+    ...(paidAt ? [["Paid on", new Date(paidAt).toLocaleDateString()]] : []),
+  ];
+  const rowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td>${escapeHtml(label)}</td><td><b>${escapeHtml(value)}</b></td></tr>`
+    )
+    .join("");
+  return `<!doctype html>
+<html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Invoice ${escapeHtml(
+    request.invoiceNumber || request.reference
+  )}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f8fc;font-family:Arial,Helvetica,sans-serif;color:#172b42;padding:32px 16px}
+.sheet{max-width:820px;margin:0 auto;background:#fff;border:1px solid #e2eaf1;border-radius:16px;overflow:hidden}
+.head{background:#102a4c;color:#fff;padding:28px 32px;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.brand{font-size:24px;font-weight:800;letter-spacing:2px}.brand small{display:block;font-size:10px;letter-spacing:2px;color:#a6e1e4;margin-top:4px}
+.head h1{margin:0;font-size:18px;font-weight:600;text-align:right}
+.body{padding:32px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px}
+.meta h3{margin:0 0 6px;font-size:11px;letter-spacing:1.5px;color:#078a96}.meta p{margin:2px 0;font-size:13px;line-height:1.5}
+table{width:100%;border-collapse:collapse}td{padding:10px 0;border-bottom:1px solid #eef2f6;font-size:13px;vertical-align:top}
+td:first-child{color:#73869a;width:200px}.status{display:inline-block;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:1px}
+.paid{background:#e7f6ee;color:#0a7b4f}.unpaid{background:#fdf2e3;color:#b25e09}.total{margin-top:20px;text-align:right;font-size:22px;font-weight:800;color:#102a4c}
+.foot{padding:18px 32px;background:#0d2138;color:#b9c9d8;font-size:11px;line-height:1.7}
+.actions{max-width:820px;margin:16px auto 0;display:flex;gap:10px;justify-content:flex-end}
+.actions button{border:0;border-radius:9px;background:#1769aa;color:#fff;font-weight:700;padding:11px 18px;cursor:pointer}
+@media print{body{background:#fff;padding:0}.sheet{border:0;border-radius:0}.actions{display:none}@page{size:A4;margin:14mm}}
+@media(max-width:640px){.meta{grid-template-columns:1fr}.head h1{text-align:left}}
+</style></head>
+<body>
+<div class="actions"><button onclick="window.print()">Download / print invoice (PDF)</button></div>
+<div class="sheet">
+<div class="head"><div class="brand">NEBELURW<small>CREATIVE • DIGITAL • TECHNOLOGY</small></div><div><h1>INVOICE</h1><div style="font-size:12px;color:#a6e1e4;margin-top:6px;">${escapeHtml(
+    request.invoiceNumber || ""
+  )}</div></div></div>
+<div class="body">
+<div class="meta">
+<div><h3>BILLED TO</h3><p><b>${escapeHtml(request.user?.name || request.user?.email || "Client")}</b></p><p>${escapeHtml(
+    request.user?.email || ""
+  )}</p>${request.whatsapp ? `<p>WhatsApp: ${escapeHtml(request.whatsapp)}</p>` : ""}</div>
+<div><h3>FROM</h3><p><b>${escapeHtml(settings.companyName)}</b></p><p>${escapeHtml(
+    settings.email
+  )}</p><p>${escapeHtml(settings.phone)}</p><p>${escapeHtml(settings.website)}</p></div>
+</div>
+<table>${rowsHtml}</table>
+<div class="total">${paid ? "Amount paid" : "Amount due"}: ${escapeHtml(money(amount))}</div>
+<p style="margin:18px 0 0;font-size:12px;color:#73869a;">${escapeHtml(request.description)}</p>
+</div>
+<div class="foot">${escapeHtml(settings.invoiceFooter)}<br/>${escapeHtml(settings.companyName)} · ${escapeHtml(
+    settings.email
+  )} · ${escapeHtml(settings.phone)} · ${escapeHtml(settings.website)}</div>
+</div>
+</body></html>`;
+}
+
+function invoiceEmailHtml(request, settings, paid, origin) {
+  const url = `${origin}/api/invoices/${request.invoiceToken}`;
+  const rows = [
+    ["Invoice number", request.invoiceNumber || "—"],
+    ["Order reference", request.reference],
+    ["Service", request.serviceName],
+    ["Amount", money(invoiceAmount(request))],
+    ["Status", paid ? "PAID" : "AWAITING PAYMENT"],
+  ];
+  const rowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:7px 0;color:#73869a;font-size:12px;width:150px;">${escapeHtml(
+          label
+        )}</td><td style="padding:7px 0;color:#172b42;font-size:13px;font-weight:600;">${escapeHtml(
+          value
+        )}</td></tr>`
+    )
+    .join("");
+  return emailLayout(
+    `${paid ? "Paid invoice" : "Invoice"} ${request.invoiceNumber || request.reference}`,
+    `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Hello${
+      request.user?.name ? " " + escapeHtml(request.user.name) : ""
+    },</p><p style="margin:0 0 18px;font-size:14px;line-height:1.6;">${
+      paid
+        ? "Your payment has been confirmed. Here is your paid invoice."
+        : "Thank you for your order. Your invoice is ready."
+    }</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef2f6;border-bottom:1px solid #eef2f6;">${rowsHtml}</table>
+     <p style="text-align:center;margin:22px 0;"><a href="${escapeHtml(
+       url
+     )}" style="display:inline-block;padding:12px 20px;border-radius:9px;background:#1769aa;color:#ffffff;font-size:13px;font-weight:700;text-decoration:none;">View / download invoice</a></p>
+     <p style="margin:0;font-size:11px;line-height:1.6;color:#73869a;word-break:break-all;">If the button does not work: ${escapeHtml(
+       url
+     )}</p>`,
+    settings
+  );
+}
+
+async function sendInvoiceEmail(request, user, { paid, origin }) {
+  const settings = await getSettings();
+  const subject = `${paid ? "Paid invoice" : "Invoice"} ${request.invoiceNumber || request.reference} — NebeluRw`;
+  const text = `Invoice ${request.invoiceNumber || ""}\nOrder: ${request.reference}\nService: ${
+    request.serviceName
+  }\nAmount: ${money(invoiceAmount(request))}\nStatus: ${
+    paid ? "PAID" : "AWAITING PAYMENT"
+  }\nView / download: ${origin}/api/invoices/${request.invoiceToken}`;
+  return sendEmail(user.email, subject, text, invoiceEmailHtml(request, settings, paid, origin));
+}
+
+async function buildMonthlyReport() {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const end = new Date(now.getFullYear(), now.getMonth(), 1);
+  const [newUsers, newRequests, completed, paidAgg, paidCount, pendingCount, groupedServices] = await Promise.all([
+    db.user.count({ where: { createdAt: { gte: start, lt: end } } }),
+    db.serviceRequest.count({ where: { createdAt: { gte: start, lt: end } } }),
+    db.serviceRequest.count({ where: { status: "COMPLETED", updatedAt: { gte: start, lt: end } } }),
+    db.payment.aggregate({ where: { status: "PAID", paidAt: { gte: start, lt: end } }, _sum: { amount: true } }),
+    db.payment.count({ where: { status: "PAID", paidAt: { gte: start, lt: end } } }),
+    db.payment.count({ where: { status: "PENDING" } }),
+    db.serviceRequest.groupBy({
+      by: ["serviceName"],
+      where: { createdAt: { gte: start, lt: end } },
+      _count: { _all: true },
+    }),
+  ]);
+  const topServices = [...groupedServices]
+    .sort((a, b) => b._count._all - a._count._all)
+    .slice(0, 5);
+  const label = start.toLocaleString("en-US", { month: "long", year: "numeric" });
+  const revenue = paidAgg._sum.amount || 0;
+  const text = [
+    `NebeluRw monthly report — ${label}`,
+    `New users: ${newUsers}`,
+    `New requests: ${newRequests}`,
+    `Completed requests: ${completed}`,
+    `Payments received: ${paidCount} (${money(revenue)})`,
+    `Pending payments: ${pendingCount}`,
+    topServices.length ? `Top services:\n${topServices.map((s) => `- ${s.serviceName}: ${s._count._all}`).join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return { label, newUsers, newRequests, completed, revenue, paidCount, pendingCount, topServices, text };
+}
+
+function monthlyReportHtml(report, settings) {
+  const rows = [
+    ["New users", report.newUsers],
+    ["New requests", report.newRequests],
+    ["Completed requests", report.completed],
+    ["Payments received", `${report.paidCount} · ${money(report.revenue)}`],
+    ["Pending payments", report.pendingCount],
+  ];
+  const rowsHtml = rows
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:8px 0;color:#73869a;font-size:13px;">${escapeHtml(label)}</td><td style="padding:8px 0;color:#172b42;font-size:15px;font-weight:800;text-align:right;">${escapeHtml(
+          value
+        )}</td></tr>`
+    )
+    .join("");
+  const topHtml = report.topServices.length
+    ? `<h2 style="margin:22px 0 8px;font-size:15px;color:#102a4c;">Top services</h2><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${report.topServices
+        .map(
+          (s) =>
+            `<tr><td style="padding:6px 0;font-size:13px;color:#31516f;">${escapeHtml(
+              s.serviceName
+            )}</td><td style="padding:6px 0;font-size:13px;font-weight:700;text-align:right;">${s._count._all}</td></tr>`
+        )
+        .join("")}</table>`
+    : "";
+  return emailLayout(
+    `Monthly report — ${report.label}`,
+    `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;">Here is what happened in your app last month.</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0">${rowsHtml}</table>${topHtml}`,
+    settings
+  );
+}
+
 async function notifyAdmin(type, title, message, link) {
   try {
     await db.notification.create({ data: { role: "ADMIN", type, title, message, link: link || null } });
@@ -354,6 +574,7 @@ async function auth(req, res, next) {
     const payload = jwt.verify(token, process.env.JWT_SECRET);
     const user = await db.user.findUnique({ where: { id: payload.sub } });
     if (!user) throw new Error();
+    if (!user.active) return res.status(403).json({ error: "This account is disabled." });
     req.user = user;
     req.admin = isAdminEmail(user.email);
     next();
@@ -380,6 +601,21 @@ app.get("/api/health", (_, res) =>
     },
   })
 );
+app.get("/api/invoices/:token", async (req, res) => {
+  try {
+    const request = await db.serviceRequest.findUnique({
+      where: { invoiceToken: req.params.token },
+      include: { user: true, payments: { orderBy: { createdAt: "desc" } } },
+    });
+    if (!request) return res.status(404).type("html").send("<h1>Invoice not found</h1>");
+    const settings = await getSettings();
+    res.type("html").send(invoicePageHtml(request, settings, isInvoicePaid(request)));
+  } catch (err) {
+    console.error(err);
+    res.status(500).type("html").send("<h1>Could not load invoice</h1>");
+  }
+});
+
 app.get("/api/catalogue", async (_, res) => {
   try {
     const categories = await db.serviceCategory.findMany({
@@ -439,6 +675,7 @@ app.post("/api/webhooks/benixpay", async (req, res) => {
         data: {
           status: "PAID",
           transactionId: data.transaction_id || payment.transactionId,
+          method: data.payment_method || data.payment_type || data.method || payment.method || null,
           paidAt: new Date(),
         },
       });
@@ -449,6 +686,17 @@ app.post("/api/webhooks/benixpay", async (req, res) => {
           message: `Payment of ${money(payment.amount)} was received through BenixPay. Thank you.`,
         },
       });
+      const invoiceData = { invoicePaidAt: new Date() };
+      if (!payment.request.invoiceToken) {
+        invoiceData.invoiceNumber = await newInvoiceNumber();
+        invoiceData.invoiceToken = crypto.randomBytes(24).toString("hex");
+        invoiceData.invoiceIssuedAt = new Date();
+      }
+      const paidInvoice = await db.serviceRequest.update({
+        where: { id: payment.requestId },
+        data: invoiceData,
+        include: { user: true },
+      });
       await notifyUser(
         payment.userId,
         "PAYMENT",
@@ -456,19 +704,9 @@ app.post("/api/webhooks/benixpay", async (req, res) => {
         `We received ${money(payment.amount)} for ${payment.request.reference}.`,
         payment.requestId
       );
-      sendEmail(
-        payment.request.user.email,
-        "NebeluRw payment received",
-        `We received your payment of ${money(payment.amount)} for request ${payment.request.reference} (BenixPay reference ${payment.reference}).`,
-        emailLayout(
-          "Payment received",
-          `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">We received your payment of <b>${escapeHtml(
-            money(payment.amount)
-          )}</b> for request <b>${escapeHtml(payment.request.reference)}</b>.</p><p style="margin:0 0 12px;font-size:14px;line-height:1.6;">BenixPay reference: ${escapeHtml(
-            payment.reference
-          )}</p><p style="margin:0;font-size:14px;line-height:1.6;">Thank you for choosing NebeluRw.</p>`
-        )
-      ).catch((err) => console.error("payment email failed", err.message));
+      sendInvoiceEmail(paidInvoice, paidInvoice.user, { paid: true, origin: appOrigin(req) }).catch((err) =>
+        console.error("paid invoice email failed", err.message)
+      );
       sendEmail(
         ADMIN_EMAIL,
         "NebeluRw payment received",
@@ -532,6 +770,7 @@ app.post("/api/auth/verify-email", async (req, res) => {
     if (!result.ok) return res.status(400).json({ error: result.error });
 
     let user = await db.user.findUnique({ where: { email } });
+    if (user && !user.active) return res.status(403).json({ error: "This account is disabled." });
     if (!user) {
       user = await db.user.create({
         data: {
@@ -576,6 +815,7 @@ app.post("/api/auth/login", async (req, res) => {
       }
       return res.status(401).json({ error: "Incorrect email or password." });
     }
+    if (!user.active) return res.status(403).json({ error: "This account has been disabled. Contact NebeluRw." });
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) return res.status(401).json({ error: "Incorrect email or password." });
     const remember = req.body.rememberDevice !== false;
@@ -614,6 +854,7 @@ app.post("/api/auth/verify-otp", async (req, res) => {
     if (!result.ok) return res.status(400).json({ error: result.error });
 
     let user = await db.user.findUnique({ where: { email } });
+    if (user && !user.active) return res.status(403).json({ error: "This account is disabled." });
     if (!user) {
       user = await db.user.create({
         data: {
@@ -813,26 +1054,17 @@ app.post("/api/requests", auth, async (req, res) => {
         cataloguePrice: service.price ?? 0,
         description: body.description,
         whatsapp,
+        invoiceNumber: await newInvoiceNumber(),
+        invoiceToken: crypto.randomBytes(24).toString("hex"),
+        invoiceIssuedAt: new Date(),
         activities: {
           create: { title: "Request submitted", message: "Your request has been received by NebeluRw." },
         },
       },
     });
-    sendEmail(
-      req.user.email,
-      "NebeluRw request received",
-      `Your request ${created.reference} was submitted. You can track it in your dashboard.`,
-      emailLayout(
-        "Request received",
-        `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Hello${
-          req.user.name ? " " + escapeHtml(req.user.name) : ""
-        },</p><p style="margin:0 0 12px;font-size:14px;line-height:1.6;">We received your request <b>${escapeHtml(
-          created.reference
-        )}</b> for <b>${escapeHtml(
-          service.name
-        )}</b>.</p><p style="margin:0;font-size:14px;line-height:1.6;">Our team will review it and update you by email and in your dashboard.</p>`
-      )
-    ).catch((err) => console.error("request email failed", err.message));
+    sendInvoiceEmail(created, req.user, { paid: false, origin: appOrigin(req) }).catch((err) =>
+      console.error("invoice email failed", err.message)
+    );
     await notifyAdmin(
       "REQUEST_SUBMITTED",
       "New service request",
@@ -1251,6 +1483,363 @@ app.delete("/api/admin/services/:id", auth, admin, async (req, res) => {
     console.error(err);
     if (err.code === "P2025") return res.status(404).json({ error: "Service not found." });
     res.status(500).json({ error: "Could not delete the service." });
+  }
+});
+
+/* ------------------------------ Admin ops -------------------------------- */
+
+const REQUEST_STATUSES = [
+  "SUBMITTED",
+  "UNDER_REVIEW",
+  "QUOTATION_SENT",
+  "APPROVED",
+  "IN_PROGRESS",
+  "WAITING_FOR_CLIENT",
+  "COMPLETED",
+  "CANCELLED",
+];
+const csvCell = (value) => `"${String(value == null ? "" : value).replace(/"/g, '""')}"`;
+
+app.get("/api/admin/analytics", auth, admin, async (req, res) => {
+  try {
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const [totalUsers, newUsersMonth, totalRequests, requestsMonth, paid, pending, failed, revenueAll, revenueMonth, groupedServices] =
+      await Promise.all([
+        db.user.count(),
+        db.user.count({ where: { createdAt: { gte: startOfMonth } } }),
+        db.serviceRequest.count(),
+        db.serviceRequest.count({ where: { createdAt: { gte: startOfMonth } } }),
+        db.payment.count({ where: { status: "PAID" } }),
+        db.payment.count({ where: { status: "PENDING" } }),
+        db.payment.count({ where: { status: { in: ["FAILED", "CANCELLED"] } } }),
+        db.payment.aggregate({ where: { status: "PAID" }, _sum: { amount: true } }),
+        db.payment.aggregate({ where: { status: "PAID", paidAt: { gte: startOfMonth } }, _sum: { amount: true } }),
+        db.serviceRequest.groupBy({ by: ["serviceName"], _count: { _all: true } }),
+      ]);
+    const topServices = [...groupedServices]
+      .sort((a, b) => b._count._all - a._count._all)
+      .slice(0, 6);
+    const series = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
+      const [revenue, requests] = await Promise.all([
+        db.payment.aggregate({ where: { status: "PAID", paidAt: { gte: start, lt: end } }, _sum: { amount: true } }),
+        db.serviceRequest.count({ where: { createdAt: { gte: start, lt: end } } }),
+      ]);
+      series.push({ month: start.toISOString().slice(0, 7), revenue: revenue._sum.amount || 0, requests });
+    }
+    res.json({
+      totalUsers,
+      newUsersMonth,
+      totalRequests,
+      requestsMonth,
+      payments: { paid, pending, failed },
+      revenue: { total: revenueAll._sum.amount || 0, thisMonth: revenueMonth._sum.amount || 0 },
+      topServices,
+      series,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load analytics." });
+  }
+});
+
+app.get("/api/admin/payments", auth, admin, async (req, res) => {
+  try {
+    const where = {};
+    if (req.query.status) where.status = String(req.query.status).toUpperCase();
+    if (req.query.from) {
+      const from = new Date(String(req.query.from));
+      if (!Number.isNaN(from.getTime())) where.createdAt = { gte: from };
+    }
+    const payments = await db.payment.findMany({
+      where,
+      include: { request: { include: { user: { select: { id: true, email: true, name: true } } } } },
+      orderBy: { createdAt: "desc" },
+      take: 300,
+    });
+    res.json(payments);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load payments." });
+  }
+});
+
+app.get("/api/admin/users", auth, admin, async (req, res) => {
+  try {
+    const users = await db.user.findMany({
+      orderBy: { createdAt: "desc" },
+      take: 500,
+      include: {
+        _count: { select: { requests: true } },
+        payments: { where: { status: "PAID" }, select: { amount: true } },
+        requests: { take: 1, orderBy: { createdAt: "desc" }, select: { whatsapp: true } },
+      },
+    });
+    res.json(
+      users.map((user) => ({
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        active: user.active,
+        notes: user.notes,
+        createdAt: user.createdAt,
+        requests: user._count.requests,
+        spent: user.payments.reduce((sum, payment) => sum + payment.amount, 0),
+        whatsapp: user.requests[0]?.whatsapp || null,
+      }))
+    );
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load users." });
+  }
+});
+
+app.patch("/api/admin/users/:id", auth, admin, async (req, res) => {
+  try {
+    const data = {};
+    if (req.body.name !== undefined) data.name = String(req.body.name || "").trim() || null;
+    if (req.body.notes !== undefined) data.notes = String(req.body.notes || "").trim() || null;
+    if (req.body.active !== undefined) data.active = !!req.body.active;
+    const user = await db.user.update({ where: { id: req.params.id }, data });
+    res.json({ id: user.id, email: user.email, name: user.name, active: user.active, notes: user.notes });
+  } catch (err) {
+    console.error(err);
+    if (err.code === "P2025") return res.status(404).json({ error: "User not found." });
+    res.status(500).json({ error: "Could not update the user." });
+  }
+});
+
+app.post("/api/admin/email", auth, admin, async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const subject = String(req.body.subject || "").trim();
+    const message = String(req.body.message || "").trim();
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+    if (!subject || !message) return res.status(400).json({ error: "Enter a subject and message." });
+    const settings = await getSettings();
+    const html = emailLayout(
+      subject,
+      `<div style="white-space:pre-wrap;font-size:14px;line-height:1.7;">${escapeHtml(message).replace(
+        /\n/g,
+        "<br/>"
+      )}</div>`,
+      settings
+    );
+    await sendEmail(email, subject, message, html);
+    const user = await db.user.findUnique({ where: { email } });
+    if (user) {
+      await notifyUser(user.id, "MESSAGE", subject, "You have a new message from NebeluRw. Check your email.", null);
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(503).json({ error: "The email could not be sent." });
+  }
+});
+
+app.post("/api/admin/requests", auth, admin, async (req, res) => {
+  try {
+    const email = norm(req.body.email);
+    const name = String(req.body.name || "").trim() || null;
+    const whatsapp = String(req.body.whatsapp || "").replace(/[^\d+]/g, "");
+    const description = String(req.body.description || "").trim();
+    const status = String(req.body.status || "SUBMITTED").toUpperCase();
+    if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid client email." });
+    if (!/^\+?\d{9,15}$/.test(whatsapp)) return res.status(400).json({ error: "Enter a valid WhatsApp number." });
+    if (description.length < 10) return res.status(400).json({ error: "Describe the request in at least 10 characters." });
+    if (!REQUEST_STATUSES.includes(status)) return res.status(400).json({ error: "Invalid status." });
+    const service = await db.service.findUnique({
+      where: { id: String(req.body.serviceId || "") },
+      include: { category: true },
+    });
+    if (!service) return res.status(400).json({ error: "Choose a valid service." });
+    const agreed = optionalInt(req.body.agreedPrice);
+    let user = await db.user.findUnique({ where: { email } });
+    if (!user) {
+      user = await db.user.create({ data: { email, name, emailVerifiedAt: new Date() } });
+    } else if (name && !user.name) {
+      user = await db.user.update({ where: { id: user.id }, data: { name } });
+    }
+    const created = await db.serviceRequest.create({
+      data: {
+        reference: ref(),
+        userId: user.id,
+        serviceId: service.id,
+        serviceGroup: service.category.name,
+        serviceName: service.name,
+        cataloguePrice: service.price ?? 0,
+        agreedPrice: agreed && agreed > 0 ? agreed : null,
+        status,
+        description,
+        whatsapp,
+        source: "ADMIN",
+        invoiceNumber: await newInvoiceNumber(),
+        invoiceToken: crypto.randomBytes(24).toString("hex"),
+        invoiceIssuedAt: new Date(),
+        activities: {
+          create: {
+            title: "Request created by NebeluRw",
+            message: "This request was created on your behalf by our team.",
+          },
+        },
+      },
+    });
+    await notifyUser(
+      user.id,
+      "REQUEST_CREATED",
+      "New service request",
+      `${created.reference}: ${service.name} was created for you.`,
+      created.id
+    );
+    sendInvoiceEmail(created, user, { paid: false, origin: appOrigin(req) }).catch((err) =>
+      console.error("admin invoice email failed", err.message)
+    );
+    res.status(201).json(created);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not create the request." });
+  }
+});
+
+app.post("/api/admin/requests/:id/invoice/send", auth, admin, async (req, res) => {
+  try {
+    const request = await db.serviceRequest.findUnique({
+      where: { id: req.params.id },
+      include: { user: true, payments: { orderBy: { createdAt: "desc" } } },
+    });
+    if (!request) return res.status(404).json({ error: "Request not found." });
+    if (!request.invoiceToken) {
+      request.invoiceNumber = await newInvoiceNumber();
+      request.invoiceToken = crypto.randomBytes(24).toString("hex");
+      request.invoiceIssuedAt = new Date();
+      await db.serviceRequest.update({
+        where: { id: request.id },
+        data: {
+          invoiceNumber: request.invoiceNumber,
+          invoiceToken: request.invoiceToken,
+          invoiceIssuedAt: request.invoiceIssuedAt,
+        },
+      });
+    }
+    await sendInvoiceEmail(request, request.user, { paid: isInvoicePaid(request), origin: appOrigin(req) });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error(err);
+    res.status(503).json({ error: "The invoice email could not be sent." });
+  }
+});
+
+async function invoiceRows() {
+  return db.serviceRequest.findMany({
+    where: { invoiceNumber: { not: null } },
+    include: {
+      user: { select: { email: true, name: true } },
+      payments: { where: { status: "PAID" }, select: { id: true } },
+    },
+    orderBy: { invoiceIssuedAt: "desc" },
+    take: 1000,
+  });
+}
+
+app.get("/api/admin/invoices", auth, admin, async (req, res) => {
+  try {
+    const requests = await invoiceRows();
+    res.json(
+      requests.map((request) => ({
+        id: request.id,
+        invoiceNumber: request.invoiceNumber,
+        invoiceToken: request.invoiceToken,
+        reference: request.reference,
+        serviceName: request.serviceName,
+        clientEmail: request.user.email,
+        clientName: request.user.name,
+        amount: request.agreedPrice ?? request.cataloguePrice,
+        paid: !!request.invoicePaidAt || request.payments.length > 0,
+        issuedAt: request.invoiceIssuedAt || request.createdAt,
+        source: request.source,
+        whatsapp: request.whatsapp,
+      }))
+    );
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load invoices." });
+  }
+});
+
+app.get("/api/admin/invoices.csv", auth, admin, async (req, res) => {
+  try {
+    const requests = await invoiceRows();
+    const header = ["Invoice", "Order", "Client", "Email", "Service", "Amount (RWF)", "Status", "Issued"];
+    const rows = requests.map((request) => [
+      request.invoiceNumber,
+      request.reference,
+      request.user.name || "",
+      request.user.email,
+      request.serviceName,
+      request.agreedPrice ?? request.cataloguePrice,
+      request.invoicePaidAt || request.payments.length ? "PAID" : "UNPAID",
+      (request.invoiceIssuedAt || request.createdAt).toISOString().slice(0, 10),
+    ]);
+    const csv = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n");
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="nebelurw-invoices.csv"');
+    res.send(csv);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not export invoices." });
+  }
+});
+
+app.get("/api/admin/settings", auth, admin, async (req, res) => res.json(await getSettings()));
+
+app.put("/api/admin/settings", auth, admin, async (req, res) => {
+  try {
+    const allowed = ["companyName", "email", "phone", "whatsapp", "website", "invoiceFooter"];
+    const updates = allowed
+      .filter((key) => req.body[key] !== undefined)
+      .map((key) =>
+        db.setting.upsert({
+          where: { key },
+          update: { value: String(req.body[key]) },
+          create: { key, value: String(req.body[key]) },
+        })
+      );
+    if (updates.length) await db.$transaction(updates);
+    res.json(await getSettings());
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not save settings." });
+  }
+});
+
+app.post("/api/admin/monthly-report", auth, admin, async (req, res) => {
+  try {
+    const report = await buildMonthlyReport();
+    const settings = await getSettings();
+    await sendEmail(ADMIN_EMAIL, `NebeluRw monthly report — ${report.label}`, report.text, monthlyReportHtml(report, settings));
+    res.json({ ok: true, report });
+  } catch (err) {
+    console.error(err);
+    res.status(503).json({ error: "The monthly report could not be sent." });
+  }
+});
+
+app.get("/api/cron/monthly-report", async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  if (secret && req.headers.authorization !== `Bearer ${secret}`) {
+    return res.status(401).json({ error: "Unauthorized" });
+  }
+  try {
+    const report = await buildMonthlyReport();
+    const settings = await getSettings();
+    await sendEmail(ADMIN_EMAIL, `NebeluRw monthly report — ${report.label}`, report.text, monthlyReportHtml(report, settings));
+    res.json({ ok: true, report });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not send the monthly report." });
   }
 });
 

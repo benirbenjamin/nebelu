@@ -12,6 +12,8 @@ model User {
   passwordHash String?
   passwordSetAt DateTime?
   emailVerifiedAt DateTime?
+  active Boolean @default(true)
+  notes String?
   createdAt DateTime @default(now())
   requests ServiceRequest[]
   devices TrustedDevice[]
@@ -88,6 +90,11 @@ model ServiceRequest {
   decisionNote String?
   reportUrl String?
   reportTitle String?
+  invoiceNumber String? @unique
+  invoiceToken String? @unique
+  invoiceIssuedAt DateTime?
+  invoicePaidAt DateTime?
+  source String @default("CLIENT")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   activities Activity[]
@@ -116,6 +123,7 @@ model Payment {
   currency String @default("RWF")
   status String @default("PENDING")
   mode String?
+  method String?
   checkoutUrl String?
   phone String?
   createdAt DateTime @default(now())
@@ -123,6 +131,11 @@ model Payment {
   paidAt DateTime?
   @@index([requestId])
   @@index([userId])
+}
+model Setting {
+  key String @id
+  value String?
+  updatedAt DateTime @updatedAt
 }
 model Notification {
   id String @id @default(cuid())

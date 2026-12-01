@@ -37,3 +37,35 @@
 .notif small{color:#8a9bad;font-size:11px}
 
 .linkstack{display:flex;flex-direction:column;align-items:flex-start;gap:8px;margin-top:8px}
+.admincreate{display:flex;flex-direction:column;gap:12px;margin:0 0 16px}
+.overview,.adminops{display:flex;flex-direction:column;gap:16px}
+.metricgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.metric{background:#fff;border:1px solid #e1e9f0;border-radius:12px;padding:16px}
+.metric small{display:block;color:#73869a;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
+.metric b{display:block;margin-top:6px;font-size:20px;color:#102a4c}
+.metric span{display:block;margin-top:2px;color:#078a96;font-size:12px;font-weight:700}
+.boxhead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+.boxhead h3{margin:0}
+.boxactions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bars{display:flex;align-items:flex-end;gap:12px;height:180px;padding-top:18px}
+.barcol{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:6px}
+.bar{width:100%;max-width:46px;background:linear-gradient(180deg,#1769aa,#078a96);border-radius:6px 6px 0 0;min-height:4px}
+.barvalue{font-size:10px;color:#73869a}
+.barcol small{color:#73869a;font-size:11px}
+.listrow{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid #f0f4f8;font-size:13px}
+.listrow:last-child{border-bottom:0}
+.tablewrap{overflow-x:auto}
+.datatable{width:100%;border-collapse:collapse;font-size:13px;min-width:640px}
+.datatable th{text-align:left;color:#73869a;font-size:11px;letter-spacing:1px;text-transform:uppercase;padding:8px 10px;border-bottom:1px solid #e7eef5}
+.datatable td{padding:9px 10px;border-bottom:1px solid #f0f4f8;vertical-align:top}
+.datatable tr:last-child td{border-bottom:0}
+.datatable small{color:#8a9bad}
+.datatable input{min-width:140px}
+.rowactions{display:flex;gap:6px;flex-wrap:wrap}
+.ghostbtn{display:inline-flex;align-items:center;gap:5px;border:1px solid #d7e2ec;background:#fff;color:#31516f;font-weight:700;border-radius:8px;padding:7px 11px;font-size:12px;text-decoration:none;cursor:pointer}
+.ghostbtn:hover{border-color:#1769aa;color:#1769aa}
+.inlineactions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.pill.paid{background:#e7f6ee;color:#0a7b4f}
+.pill.pending{background:#fdf2e3;color:#b25e09}
+.pill.failed,.pill.cancelled{background:#fdecea;color:#b42318}
+@media(max-width:640px){.datatable{min-width:560px}}

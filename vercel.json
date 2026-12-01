@@ -7,5 +7,8 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api?__path=$1" },
     { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ],
+  "crons": [
+    { "path": "/api/cron/monthly-report", "schedule": "0 6 1 * *" }
   ]
 }
