@@ -45,6 +45,7 @@ app.use(
 
 const sha256 = (value) => crypto.createHash("sha256").update(String(value)).digest("hex");
 const money = (n) => Number(n).toLocaleString("en-US") + " RWF";
+const rwf = (n) => Number(n || 0).toLocaleString("en-US") + " RWF";
 const norm = (value) => String(value || "").trim().toLowerCase();
 const isEmail = (value) => /^\S+@\S+\.\S+$/.test(value);
 // The owner account is always admin; ADMIN_EMAIL can add more (comma separated).
@@ -393,6 +394,8 @@ function invoiceEmailHtml(request, settings, paid, origin) {
     },</p><p style="margin:0 0 18px;font-size:14px;line-height:1.6;">${
       paid
         ? "Your payment has been confirmed. Here is your paid invoice."
+        : request.source === "ADMIN"
+        ? "We have created this service request for you. Your invoice is below."
         : "Thank you for your order. Your invoice is ready."
     }</p><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #eef2f6;border-bottom:1px solid #eef2f6;">${rowsHtml}</table>
      <p style="text-align:center;margin:22px 0;"><a href="${escapeHtml(
@@ -420,7 +423,7 @@ async function buildMonthlyReport() {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
   const end = new Date(now.getFullYear(), now.getMonth(), 1);
-  const [newUsers, newRequests, completed, paidAgg, paidCount, pendingCount, groupedServices] = await Promise.all([
+  const [newUsers, newRequests, completed, paidAgg, paidCount, pendingCount, groupedServices, monthRequests] = await Promise.all([
     db.user.count({ where: { createdAt: { gte: start, lt: end } } }),
     db.serviceRequest.count({ where: { createdAt: { gte: start, lt: end } } }),
     db.serviceRequest.count({ where: { status: "COMPLETED", updatedAt: { gte: start, lt: end } } }),
@@ -432,24 +435,31 @@ async function buildMonthlyReport() {
       where: { createdAt: { gte: start, lt: end } },
       _count: { _all: true },
     }),
+    db.serviceRequest.findMany({
+      where: { createdAt: { gte: start, lt: end }, status: { not: "CANCELLED" } },
+      select: { agreedPrice: true, cataloguePrice: true },
+    }),
   ]);
   const topServices = [...groupedServices]
     .sort((a, b) => b._count._all - a._count._all)
     .slice(0, 5);
   const label = start.toLocaleString("en-US", { month: "long", year: "numeric" });
-  const revenue = paidAgg._sum.amount || 0;
+  const orderValue = (row) => row.agreedPrice ?? row.cataloguePrice ?? 0;
+  const revenue = monthRequests.reduce((sum, row) => sum + orderValue(row), 0);
+  const collected = paidAgg._sum.amount || 0;
   const text = [
     `NebeluRw monthly report — ${label}`,
     `New users: ${newUsers}`,
     `New requests: ${newRequests}`,
     `Completed requests: ${completed}`,
-    `Payments received: ${paidCount} (${money(revenue)})`,
+    `Order value (agreed): ${rwf(revenue)}`,
+    `Collected payments: ${paidCount} (${rwf(collected)})`,
     `Pending payments: ${pendingCount}`,
     topServices.length ? `Top services:\n${topServices.map((s) => `- ${s.serviceName}: ${s._count._all}`).join("\n")}` : "",
   ]
     .filter(Boolean)
     .join("\n");
-  return { label, newUsers, newRequests, completed, revenue, paidCount, pendingCount, topServices, text };
+  return { label, newUsers, newRequests, completed, revenue, collected, paidCount, pendingCount, topServices, text };
 }
 
 function monthlyReportHtml(report, settings) {
@@ -457,7 +467,8 @@ function monthlyReportHtml(report, settings) {
     ["New users", report.newUsers],
     ["New requests", report.newRequests],
     ["Completed requests", report.completed],
-    ["Payments received", `${report.paidCount} · ${money(report.revenue)}`],
+    ["Order value (agreed)", rwf(report.revenue)],
+    ["Collected (paid)", rwf(report.collected)],
     ["Pending payments", report.pendingCount],
   ];
   const rowsHtml = rows
@@ -1504,7 +1515,7 @@ app.get("/api/admin/analytics", auth, admin, async (req, res) => {
   try {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const [totalUsers, newUsersMonth, totalRequests, requestsMonth, paid, pending, failed, revenueAll, revenueMonth, groupedServices] =
+    const [totalUsers, newUsersMonth, totalRequests, requestsMonth, paid, pending, failed, groupedServices, collectedAll, collectedMonth] =
       await Promise.all([
         db.user.count(),
         db.user.count({ where: { createdAt: { gte: startOfMonth } } }),
@@ -1513,30 +1524,47 @@ app.get("/api/admin/analytics", auth, admin, async (req, res) => {
         db.payment.count({ where: { status: "PAID" } }),
         db.payment.count({ where: { status: "PENDING" } }),
         db.payment.count({ where: { status: { in: ["FAILED", "CANCELLED"] } } }),
+        db.serviceRequest.groupBy({ by: ["serviceName"], _count: { _all: true } }),
         db.payment.aggregate({ where: { status: "PAID" }, _sum: { amount: true } }),
         db.payment.aggregate({ where: { status: "PAID", paidAt: { gte: startOfMonth } }, _sum: { amount: true } }),
-        db.serviceRequest.groupBy({ by: ["serviceName"], _count: { _all: true } }),
       ]);
     const topServices = [...groupedServices]
       .sort((a, b) => b._count._all - a._count._all)
       .slice(0, 6);
+    const requestRows = await db.serviceRequest.findMany({
+      where: { status: { not: "CANCELLED" } },
+      select: { createdAt: true, agreedPrice: true, cataloguePrice: true },
+    });
+    const orderValue = (row) => row.agreedPrice ?? row.cataloguePrice ?? 0;
+    const revenueTotal = requestRows.reduce((sum, row) => sum + orderValue(row), 0);
+    const revenueMonth = requestRows
+      .filter((row) => row.createdAt >= startOfMonth)
+      .reduce((sum, row) => sum + orderValue(row), 0);
     const series = [];
     for (let i = 5; i >= 0; i -= 1) {
       const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-      const [revenue, requests] = await Promise.all([
-        db.payment.aggregate({ where: { status: "PAID", paidAt: { gte: start, lt: end } }, _sum: { amount: true } }),
-        db.serviceRequest.count({ where: { createdAt: { gte: start, lt: end } } }),
-      ]);
-      series.push({ month: start.toISOString().slice(0, 7), revenue: revenue._sum.amount || 0, requests });
+      const rows = requestRows.filter((row) => row.createdAt >= start && row.createdAt < end);
+      series.push({
+        month: start.toISOString().slice(0, 7),
+        revenue: rows.reduce((sum, row) => sum + orderValue(row), 0),
+        requests: rows.length,
+      });
     }
+    const collected = collectedAll._sum.amount || 0;
     res.json({
       totalUsers,
       newUsersMonth,
       totalRequests,
       requestsMonth,
       payments: { paid, pending, failed },
-      revenue: { total: revenueAll._sum.amount || 0, thisMonth: revenueMonth._sum.amount || 0 },
+      revenue: {
+        total: revenueTotal,
+        thisMonth: revenueMonth,
+        collected,
+        collectedThisMonth: collectedMonth._sum.amount || 0,
+        outstanding: Math.max(0, revenueTotal - collected),
+      },
       topServices,
       series,
     });
@@ -1597,14 +1625,100 @@ app.get("/api/admin/users", auth, admin, async (req, res) => {
   }
 });
 
+app.get("/api/admin/users/:id", auth, admin, async (req, res) => {
+  try {
+    const user = await db.user.findUnique({
+      where: { id: req.params.id },
+      include: {
+        requests: {
+          orderBy: { createdAt: "desc" },
+          include: { payments: { orderBy: { createdAt: "desc" } } },
+        },
+      },
+    });
+    if (!user) return res.status(404).json({ error: "User not found." });
+    res.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      active: user.active,
+      notes: user.notes,
+      createdAt: user.createdAt,
+      requests: user.requests.map((request) => {
+        const paidPayment = request.payments.find((payment) => payment.status === "PAID");
+        const latestPayment = request.payments[0];
+        return {
+          id: request.id,
+          reference: request.reference,
+          serviceName: request.serviceName,
+          status: request.status,
+          agreedPrice: request.agreedPrice,
+          cataloguePrice: request.cataloguePrice,
+          whatsapp: request.whatsapp,
+          invoiceNumber: request.invoiceNumber,
+          invoiceToken: request.invoiceToken,
+          createdAt: request.createdAt,
+          paymentStatus: paidPayment
+            ? "PAID"
+            : latestPayment
+            ? latestPayment.status
+            : request.agreedPrice
+            ? "UNPAID"
+            : "NOT SET",
+          payments: request.payments.map((payment) => ({
+            id: payment.id,
+            amount: payment.amount,
+            status: payment.status,
+            method: payment.method,
+            reference: payment.reference,
+            createdAt: payment.createdAt,
+            paidAt: payment.paidAt,
+          })),
+        };
+      }),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not load the user." });
+  }
+});
+
 app.patch("/api/admin/users/:id", auth, admin, async (req, res) => {
   try {
     const data = {};
+    let passwordChanged = false;
+    if (req.body.email !== undefined) {
+      const email = norm(req.body.email);
+      if (!isEmail(email)) return res.status(400).json({ error: "Enter a valid email." });
+      const existing = await db.user.findUnique({ where: { email } });
+      if (existing && existing.id !== req.params.id) {
+        return res.status(409).json({ error: "That email is already used by another account." });
+      }
+      data.email = email;
+      data.emailVerifiedAt = new Date();
+    }
     if (req.body.name !== undefined) data.name = String(req.body.name || "").trim() || null;
     if (req.body.notes !== undefined) data.notes = String(req.body.notes || "").trim() || null;
     if (req.body.active !== undefined) data.active = !!req.body.active;
+    if (req.body.password !== undefined && String(req.body.password).length > 0) {
+      if (String(req.body.password).length < 8) {
+        return res.status(400).json({ error: "Password must be at least 8 characters." });
+      }
+      data.passwordHash = await bcrypt.hash(String(req.body.password), 10);
+      data.passwordSetAt = new Date();
+      passwordChanged = true;
+    }
+    if (!Object.keys(data).length) return res.status(400).json({ error: "Nothing to update." });
     const user = await db.user.update({ where: { id: req.params.id }, data });
-    res.json({ id: user.id, email: user.email, name: user.name, active: user.active, notes: user.notes });
+    if (passwordChanged) await db.trustedDevice.deleteMany({ where: { userId: user.id } });
+    res.json({
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      active: user.active,
+      notes: user.notes,
+      createdAt: user.createdAt,
+    });
   } catch (err) {
     console.error(err);
     if (err.code === "P2025") return res.status(404).json({ error: "User not found." });
@@ -1743,6 +1857,65 @@ async function invoiceRows() {
     take: 1000,
   });
 }
+
+app.post("/api/admin/requests/:id/payment/manual", auth, admin, async (req, res) => {
+  try {
+    const request = await db.serviceRequest.findUnique({ where: { id: req.params.id }, include: { user: true } });
+    if (!request) return res.status(404).json({ error: "Request not found." });
+    const alreadyPaid = await db.payment.findFirst({ where: { requestId: request.id, status: "PAID" } });
+    if (alreadyPaid) return res.status(409).json({ error: "This order is already marked paid." });
+    const amount = request.agreedPrice ?? request.cataloguePrice;
+    if (!(amount > 0)) return res.status(400).json({ error: "Set an agreed price before confirming payment." });
+    const reference = `MANUAL-${Date.now().toString(36).toUpperCase()}-${crypto
+      .randomBytes(2)
+      .toString("hex")
+      .toUpperCase()}`;
+    const payment = await db.payment.create({
+      data: {
+        requestId: request.id,
+        userId: request.userId,
+        reference,
+        amount,
+        currency: "RWF",
+        status: "PAID",
+        method: String(req.body.method || "MANUAL").toUpperCase(),
+        paidAt: new Date(),
+      },
+    });
+    const invoiceData = { invoicePaidAt: new Date() };
+    if (!request.invoiceToken) {
+      invoiceData.invoiceNumber = await newInvoiceNumber();
+      invoiceData.invoiceToken = crypto.randomBytes(24).toString("hex");
+      invoiceData.invoiceIssuedAt = new Date();
+    }
+    const paidRequest = await db.serviceRequest.update({
+      where: { id: request.id },
+      data: invoiceData,
+      include: { user: true },
+    });
+    await db.activity.create({
+      data: {
+        requestId: request.id,
+        title: "Payment confirmed",
+        message: `Payment of ${money(amount)} was confirmed by NebeluRw.`,
+      },
+    });
+    await notifyUser(
+      request.userId,
+      "PAYMENT",
+      "Payment confirmed",
+      `We confirmed your payment of ${money(amount)} for ${request.reference}.`,
+      request.id
+    );
+    sendInvoiceEmail(paidRequest, paidRequest.user, { paid: true, origin: appOrigin(req) }).catch((err) =>
+      console.error("manual paid invoice email failed", err.message)
+    );
+    res.status(201).json(payment);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not confirm the payment." });
+  }
+});
 
 app.get("/api/admin/invoices", auth, admin, async (req, res) => {
   try {

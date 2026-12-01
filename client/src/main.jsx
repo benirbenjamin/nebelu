@@ -1600,8 +1600,10 @@ function AdminOverview({ api, onNotice }) {
   return (
     <div className="overview">
       <div className="metricgrid">
-        <div className="metric"><small>Revenue (all time)</small><b>{rwf(data.revenue.total)}</b></div>
-        <div className="metric"><small>Revenue this month</small><b>{rwf(data.revenue.thisMonth)}</b></div>
+        <div className="metric"><small>Order value (agreed)</small><b>{rwf(data.revenue.total)}</b></div>
+        <div className="metric"><small>This month (agreed)</small><b>{rwf(data.revenue.thisMonth)}</b></div>
+        <div className="metric"><small>Collected (paid)</small><b>{rwf(data.revenue.collected)}</b></div>
+        <div className="metric"><small>Outstanding</small><b>{rwf(data.revenue.outstanding)}</b></div>
         <div className="metric"><small>Total users</small><b>{data.totalUsers}</b><span>+{data.newUsersMonth} this month</span></div>
         <div className="metric"><small>Total requests</small><b>{data.totalRequests}</b><span>+{data.requestsMonth} this month</span></div>
         <div className="metric"><small>Paid payments</small><b>{data.payments.paid}</b></div>
@@ -1767,6 +1769,18 @@ function AdminUsers({ api, onNotice }) {
   const [notesDraft, setNotesDraft] = useState({});
   const [compose, setCompose] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [detail, setDetail] = useState(null);
+  const [editUser, setEditUser] = useState(null);
+  const ORDER_STATUSES = [
+    "SUBMITTED",
+    "UNDER_REVIEW",
+    "QUOTATION_SENT",
+    "APPROVED",
+    "IN_PROGRESS",
+    "WAITING_FOR_CLIENT",
+    "COMPLETED",
+    "CANCELLED",
+  ];
 
   async function load() {
     try {
@@ -1779,6 +1793,74 @@ function AdminUsers({ api, onNotice }) {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function openUser(user) {
+    try {
+      setDetail(await api(`/api/admin/users/${user.id}`));
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  async function setOrderStatus(order, status) {
+    try {
+      await api(`/api/admin/requests/${order.id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      onNotice(`Order ${order.reference} set to ${pretty(status)}.`);
+      if (detail) await openUser({ id: detail.id });
+      await load();
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  async function markPaid(order) {
+    if (!window.confirm(`Mark ${order.reference} as paid?`)) return;
+    try {
+      await api(`/api/admin/requests/${order.id}/payment/manual`, { method: "POST" });
+      onNotice(`Payment confirmed for ${order.reference}.`);
+      if (detail) await openUser({ id: detail.id });
+      await load();
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
+  function startEdit(user) {
+    setEditUser({
+      id: user.id,
+      name: user.name || "",
+      email: user.email,
+      notes: user.notes || "",
+      active: user.active,
+      password: "",
+    });
+  }
+
+  async function saveUser(e) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/api/admin/users/${editUser.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          name: editUser.name,
+          email: editUser.email,
+          notes: editUser.notes,
+          active: editUser.active,
+          password: editUser.password || undefined,
+        }),
+      });
+      onNotice("User updated.");
+      const id = editUser.id;
+      setEditUser(null);
+      await load();
+      if (detail && detail.id === id) await openUser({ id });
+    } catch (error) {
+      onNotice(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function toggleActive(user) {
     try {
@@ -1819,6 +1901,89 @@ function AdminUsers({ api, onNotice }) {
 
   return (
     <div className="adminops">
+      {editUser && (
+        <form className="box adminform" onSubmit={saveUser}>
+          <h4>Edit {editUser.email}</h4>
+          <div className="two">
+            <label>Name<input value={editUser.name} onChange={(e) => setEditUser({ ...editUser, name: e.target.value })} /></label>
+            <label>Email<input required type="email" value={editUser.email} onChange={(e) => setEditUser({ ...editUser, email: e.target.value })} /></label>
+          </div>
+          <label>
+            New password (optional)
+            <input
+              type="password"
+              value={editUser.password}
+              onChange={(e) => setEditUser({ ...editUser, password: e.target.value })}
+              placeholder="Leave blank to keep the current password"
+            />
+          </label>
+          <label>Internal notes<textarea rows="3" value={editUser.notes} onChange={(e) => setEditUser({ ...editUser, notes: e.target.value })} /></label>
+          <label className="check">
+            <input type="checkbox" checked={editUser.active} onChange={(e) => setEditUser({ ...editUser, active: e.target.checked })} />
+            <span>Account active</span>
+          </label>
+          <div className="actions">
+            <button type="button" onClick={() => setEditUser(null)}>Cancel</button>
+            <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save user"}</button>
+          </div>
+        </form>
+      )}
+
+      {detail && (
+        <section className="box">
+          <div className="boxhead">
+            <h3>{detail.name || detail.email} — orders</h3>
+            <button className="ghostbtn" onClick={() => setDetail(null)}>Close</button>
+          </div>
+          <p className="hint">
+            {detail.email} · {detail.active ? "Active" : "Disabled"} · {detail.requests.length} orders
+          </p>
+          <div className="tablewrap">
+            <table className="datatable">
+              <thead>
+                <tr><th>Order</th><th>Service</th><th>Status</th><th>Amount</th><th>Payment</th><th>Invoice</th><th>Actions</th></tr>
+              </thead>
+              <tbody>
+                {detail.requests.map((order) => (
+                  <tr key={order.id}>
+                    <td>{order.reference}<br/><small>{new Date(order.createdAt).toLocaleDateString()}</small></td>
+                    <td>{order.serviceName}</td>
+                    <td>
+                      <select value={order.status} onChange={(e) => setOrderStatus(order, e.target.value)}>
+                        {ORDER_STATUSES.map((s) => (
+                          <option key={s} value={s}>{pretty(s)}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>{rwf(order.agreedPrice ?? order.cataloguePrice ?? 0)}</td>
+                    <td>
+                      <span className={`pill ${String(order.paymentStatus).toLowerCase().replace(/\s/g, "-")}`}>
+                        {pretty(order.paymentStatus)}
+                      </span>
+                    </td>
+                    <td>
+                      {order.invoiceToken ? (
+                        <a className="ghostbtn" href={`${API}/api/invoices/${order.invoiceToken}`} target="_blank" rel="noreferrer">
+                          Open
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td className="rowactions">
+                      {order.paymentStatus !== "PAID" && (
+                        <button className="ghostbtn" onClick={() => markPaid(order)}>Mark paid</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {!detail.requests.length && <tr><td colSpan="7">No orders for this user.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {compose && (
         <form className="box adminform" onSubmit={sendEmail}>
           <h4>Email {compose.email}</h4>
@@ -1855,6 +2020,8 @@ function AdminUsers({ api, onNotice }) {
                     <button className="ghostbtn" onClick={() => saveNotes(user)}>Save</button>
                   </td>
                   <td className="rowactions">
+                    <button className="ghostbtn" onClick={() => openUser(user)}>Orders</button>
+                    <button className="ghostbtn" onClick={() => startEdit(user)}>Edit</button>
                     <button className="ghostbtn" onClick={() => setCompose({ email: user.email, subject: "Message from NebeluRw", message: "" })}>Email</button>
                     {user.whatsapp && (
                       <a className="ghostbtn" href={`https://wa.me/${String(user.whatsapp).replace(/[^\d]/g, "")}`} target="_blank" rel="noreferrer">WhatsApp</a>
@@ -1938,6 +2105,8 @@ function AdminSettings({ api, onNotice }) {
 
 function AdminCreateRequest({ api, onNotice, onDone }) {
   const [cat, setCat] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [existing, setExisting] = useState(null);
   const [form, setForm] = useState({ email: "", name: "", whatsapp: "", serviceId: "", description: "", agreedPrice: "", status: "SUBMITTED" });
   const [busy, setBusy] = useState(false);
 
@@ -1946,7 +2115,23 @@ function AdminCreateRequest({ api, onNotice, onDone }) {
       .then((r) => r.json())
       .then((d) => setCat(Array.isArray(d) ? d : d.categories || []))
       .catch(() => {});
+    api("/api/admin/users")
+      .then(setUsers)
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  function lookupEmail() {
+    const match = users.find((u) => u.email.toLowerCase() === form.email.trim().toLowerCase());
+    setExisting(match || null);
+    if (match) {
+      setForm((prev) => ({
+        ...prev,
+        name: prev.name || match.name || "",
+        whatsapp: prev.whatsapp || match.whatsapp || "",
+      }));
+    }
+  }
 
   const services = cat.flatMap((c) => (c.services || []).map((s) => ({ ...s, categoryName: c.name })));
 
@@ -1963,6 +2148,7 @@ function AdminCreateRequest({ api, onNotice, onDone }) {
       });
       onNotice("Request created and invoice emailed to the client.");
       setForm({ email: "", name: "", whatsapp: "", serviceId: "", description: "", agreedPrice: "", status: "SUBMITTED" });
+      setExisting(null);
       onDone?.();
     } catch (error) {
       onNotice(error.message);
@@ -1976,7 +2162,13 @@ function AdminCreateRequest({ api, onNotice, onDone }) {
       <h3>New request for a client</h3>
       <p className="hint">For clients who contact you outside the website. An account is created automatically and the invoice is emailed.</p>
       <div className="two">
-        <label>Client email<input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></label>
+        <label>
+          Client email
+          <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} onBlur={lookupEmail} />
+          {existing && (
+            <span className="hint">Existing client: {existing.name || existing.email} · {existing.requests} orders · {rwf(existing.spent)} paid</span>
+          )}
+        </label>
         <label>Client name<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
       </div>
       <div className="two">
