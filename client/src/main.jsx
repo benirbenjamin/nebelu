@@ -53,6 +53,7 @@ function App() {
   const [notice, setNotice] = useState("");
   const [booting, setBooting] = useState(true);
   const [pendingPayment, setPendingPayment] = useState(false);
+  const [pendingRef, setPendingRef] = useState("");
   const [notifications, setNotifications] = useState([]);
   const [unread, setUnread] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
@@ -243,6 +244,7 @@ function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("payment") === "success") {
       setPendingPayment(true);
+      setPendingRef(params.get("ref") || "");
       setNotice("Payment completed. Confirming with BenixPay…");
       window.history.replaceState({}, "", window.location.pathname);
     }
@@ -251,17 +253,40 @@ function App() {
   useEffect(() => {
     if (!pendingPayment || !user) return;
     let tries = 0;
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    let timer;
+    async function tick() {
       tries += 1;
-      await loadWorkspace(user);
+      if (pendingRef) {
+        try {
+          await request("/api/payments/refresh", {
+            method: "POST",
+            body: JSON.stringify({ reference: pendingRef }),
+          });
+        } catch {
+          /* keep polling */
+        }
+      }
+      if (!cancelled) await loadWorkspace(user);
       if (tries >= 6) {
         clearInterval(timer);
         setPendingPayment(false);
       }
-    }, 5000);
-    return () => clearInterval(timer);
+    }
+    timer = setInterval(tick, 5000);
+    tick();
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingPayment, user]);
+  }, [pendingPayment, user, pendingRef]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(""), 7000);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   function openAuth(mode) {
     setAuthMode(mode);
@@ -329,8 +354,18 @@ function App() {
       )}
 
       {notice && (
-        <div className="notice" onClick={() => setNotice("")}>
-          {notice}　×
+        <div className="toast" role="status" onClick={() => setNotice("")}>
+          <span>{notice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={(event) => {
+              event.stopPropagation();
+              setNotice("");
+            }}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -1192,6 +1227,19 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
     }
   }
 
+  async function refreshPayment(payment) {
+    try {
+      const result = await api("/api/payments/refresh", {
+        method: "POST",
+        body: JSON.stringify({ reference: payment.reference }),
+      });
+      await refresh();
+      onNotice(`Payment status: ${pretty(result.status)}.`);
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
   async function sendInvoice(request) {
     try {
       await api(`/api/admin/requests/${request.id}/invoice/send`, { method: "POST" });
@@ -1391,7 +1439,12 @@ function Dashboard({ admin, requests, summary, api, refresh, onNotice, onBook, t
                       ) : (
                         <>
                           {latest?.status === "PENDING" && (
-                            <p className="hint">A payment is pending. Complete the BenixPay page or start again.</p>
+                            <>
+                              <p className="hint">A payment is pending. Complete the BenixPay page or start again.</p>
+                              <button className="ghostbtn" style={{ marginBottom: 10 }} onClick={() => refreshPayment(latest)}>
+                                Refresh payment status
+                              </button>
+                            </>
                           )}
                           {latest?.status === "FAILED" && (
                             <p className="hint">Your last payment did not complete. You can try again.</p>
@@ -1694,6 +1747,19 @@ function AdminTransactions({ api, onNotice, download }) {
     }
   }
 
+  async function refreshPayment(payment) {
+    try {
+      await api("/api/payments/refresh", {
+        method: "POST",
+        body: JSON.stringify({ reference: payment.reference }),
+      });
+      await load();
+      onNotice("Payment status refreshed.");
+    } catch (e) {
+      onNotice(e.message);
+    }
+  }
+
   return (
     <div className="adminops">
       <section className="box">
@@ -1722,7 +1788,14 @@ function AdminTransactions({ api, onNotice, download }) {
                   <td>{rwf(p.amount)}</td>
                   <td><span className={`pill ${String(p.status).toLowerCase()}`}>{pretty(p.status)}</span></td>
                   <td>{p.method || p.mode || "—"}</td>
-                  <td>{p.request?.invoiceToken && <a className="ghostbtn" href={`${API}/api/invoices/${p.request.invoiceToken}`} target="_blank" rel="noreferrer">Invoice</a>}</td>
+                  <td>
+                    {p.request?.invoiceToken && (
+                      <a className="ghostbtn" href={`${API}/api/invoices/${p.request.invoiceToken}`} target="_blank" rel="noreferrer">Invoice</a>
+                    )}{" "}
+                    {p.status === "PENDING" && (
+                      <button className="ghostbtn" onClick={() => refreshPayment(p)}>Refresh</button>
+                    )}
+                  </td>
                 </tr>
               ))}
               {!payments.length && <tr><td colSpan="7">No transactions yet.</td></tr>}

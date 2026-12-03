@@ -419,6 +419,74 @@ async function sendInvoiceEmail(request, user, { paid, origin }) {
   return sendEmail(user.email, subject, text, invoiceEmailHtml(request, settings, paid, origin));
 }
 
+function benixpayBase() {
+  return (process.env.BENIXPAY_BASE_URL || "https://www.benix.space").replace(/\/$/, "");
+}
+
+async function reconcilePayment(paymentId, req) {
+  const payment = await db.payment.findUnique({
+    where: { id: paymentId },
+    include: { request: { include: { user: true } } },
+  });
+  if (!payment || payment.status === "PAID" || !payment.transactionId) return payment;
+  try {
+    const response = await fetch(
+      `${benixpayBase()}/api/v1/benixpay/checkout/${encodeURIComponent(payment.transactionId)}`
+    );
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) return payment;
+    const checkout = data.checkout || data.data || data;
+    const status = String(checkout.status || checkout.payment_status || data.status || "").toLowerCase();
+    const paidStatuses = ["successful", "success", "paid", "completed", "confirmed"];
+    const failedStatuses = ["failed", "cancelled", "canceled", "declined"];
+    if (!paidStatuses.includes(status) && !failedStatuses.includes(status)) return payment;
+    if (failedStatuses.includes(status)) {
+      return db.payment.update({
+        where: { id: payment.id },
+        data: {
+          status: status === "cancelled" || status === "canceled" ? "CANCELLED" : "FAILED",
+        },
+      });
+    }
+    await db.payment.update({
+      where: { id: payment.id },
+      data: { status: "PAID", paidAt: new Date(), method: checkout.payment_method || payment.method || null },
+    });
+    const invoiceData = { invoicePaidAt: new Date() };
+    if (!payment.request.invoiceToken) {
+      invoiceData.invoiceNumber = await newInvoiceNumber();
+      invoiceData.invoiceToken = crypto.randomBytes(24).toString("hex");
+      invoiceData.invoiceIssuedAt = new Date();
+    }
+    const paidRequest = await db.serviceRequest.update({
+      where: { id: payment.requestId },
+      data: invoiceData,
+      include: { user: true },
+    });
+    await db.activity.create({
+      data: {
+        requestId: payment.requestId,
+        title: "Payment received",
+        message: `Payment of ${money(payment.amount)} was confirmed through BenixPay. Thank you.`,
+      },
+    });
+    await notifyUser(
+      payment.userId,
+      "PAYMENT",
+      "Payment received",
+      `We received ${money(payment.amount)} for ${payment.request.reference}.`,
+      payment.requestId
+    );
+    sendInvoiceEmail(paidRequest, paidRequest.user, { paid: true, origin: appOrigin(req) }).catch((err) =>
+      console.error("reconcile invoice email failed", err.message)
+    );
+    return db.payment.findUnique({ where: { id: payment.id } });
+  } catch (err) {
+    console.error("payment reconcile failed", err.message);
+    return payment;
+  }
+}
+
 async function buildMonthlyReport() {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -1191,6 +1259,41 @@ app.post("/api/requests/:id/pay", auth, async (req, res) => {
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Could not start the payment. Please try again." });
+  }
+});
+
+app.post("/api/payments/refresh", auth, async (req, res) => {
+  try {
+    const reference = String(req.body.reference || "");
+    if (!reference) return res.status(400).json({ error: "Payment reference is required." });
+    const payment = await db.payment.findUnique({ where: { reference } });
+    if (!payment || (!req.admin && payment.userId !== req.user.id)) {
+      return res.status(404).json({ error: "Payment not found." });
+    }
+    const updated = await reconcilePayment(payment.id, req);
+    res.json({ status: updated?.status || payment.status, requestId: updated?.requestId || payment.requestId });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not refresh the payment." });
+  }
+});
+
+app.post("/api/requests/:id/payment/refresh", auth, async (req, res) => {
+  try {
+    const request = await db.serviceRequest.findUnique({ where: { id: req.params.id } });
+    if (!request || (!req.admin && request.userId !== req.user.id)) {
+      return res.status(404).json({ error: "Request not found." });
+    }
+    const payment = await db.payment.findFirst({
+      where: { requestId: request.id },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!payment) return res.status(404).json({ error: "No payment for this request." });
+    const updated = await reconcilePayment(payment.id, req);
+    res.json({ status: updated?.status || payment.status });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not refresh the payment." });
   }
 });
 

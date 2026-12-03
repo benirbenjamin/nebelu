@@ -69,3 +69,8 @@
 .pill.pending{background:#fdf2e3;color:#b25e09}
 .pill.failed,.pill.cancelled{background:#fdecea;color:#b42318}
 @media(max-width:640px){.datatable{min-width:560px}}
+
+.toast{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:2000;display:flex;align-items:center;gap:12px;background:#102a4c;color:#fff;border-left:4px solid #f2b63d;border-radius:10px;padding:12px 14px 12px 16px;box-shadow:0 18px 50px rgba(16,42,76,.28);max-width:min(560px,92vw);font-size:14px;line-height:1.4;cursor:pointer}
+.toast span{flex:1}
+.toast button{border:0;background:none;color:#a6e1e4;font-size:20px;line-height:1;cursor:pointer}
+@media(max-width:540px){.toast{top:10px;font-size:13px}}
