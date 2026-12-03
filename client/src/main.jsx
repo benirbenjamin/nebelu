@@ -257,23 +257,21 @@ function App() {
     let timer;
     async function tick() {
       tries += 1;
-      if (pendingRef) {
-        try {
-          await request("/api/payments/refresh", {
-            method: "POST",
-            body: JSON.stringify({ reference: pendingRef }),
-          });
-        } catch {
-          /* keep polling */
-        }
+      try {
+        await request("/api/payments/refresh", {
+          method: "POST",
+          body: JSON.stringify(pendingRef ? { reference: pendingRef } : {}),
+        });
+      } catch {
+        /* keep polling */
       }
       if (!cancelled) await loadWorkspace(user);
-      if (tries >= 6) {
+      if (tries >= 10) {
         clearInterval(timer);
         setPendingPayment(false);
       }
     }
-    timer = setInterval(tick, 5000);
+    timer = setInterval(tick, 3000);
     tick();
     return () => {
       cancelled = true;

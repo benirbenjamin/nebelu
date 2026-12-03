@@ -1202,7 +1202,7 @@ app.post("/api/requests/:id/pay", auth, async (req, res) => {
 
     const reference = `${request.reference}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`;
     const base = (process.env.BENIXPAY_BASE_URL || "https://www.benix.space").replace(/\/$/, "");
-    const redirectUrl = `${appOrigin(req)}/?payment=success&ref=${encodeURIComponent(reference)}`;
+    const redirectUrl = `${appOrigin(req)}/api/payments/return?ref=${encodeURIComponent(reference)}`;
 
     const response = await fetch(`${base}/api/v1/benixpay/checkout`, {
       method: "POST",
@@ -1236,12 +1236,21 @@ app.post("/api/requests/:id/pay", auth, async (req, res) => {
         .json({ error: data.error || data.message || "Could not start the BenixPay checkout." });
     }
 
+    const checkoutId =
+      data.transaction_id ||
+      (() => {
+        try {
+          return new URL(data.checkout_url).pathname.split("/").filter(Boolean).pop() || null;
+        } catch {
+          return null;
+        }
+      })();
     const payment = await db.payment.create({
       data: {
         requestId: request.id,
         userId: req.user.id,
         reference,
-        transactionId: data.transaction_id || null,
+        transactionId: checkoutId,
         amount,
         currency: data.currency || "RWF",
         status: "PENDING",
@@ -1262,16 +1271,39 @@ app.post("/api/requests/:id/pay", auth, async (req, res) => {
   }
 });
 
+app.get("/api/payments/return", async (req, res) => {
+  const reference = String(req.query.ref || "");
+  if (reference) {
+    try {
+      const payment = await db.payment.findUnique({ where: { reference } });
+      if (payment) await reconcilePayment(payment.id, req);
+    } catch (err) {
+      console.error("payment return reconcile failed", err.message);
+    }
+  }
+  res.redirect(302, `/?payment=success&ref=${encodeURIComponent(reference)}`);
+});
+
 app.post("/api/payments/refresh", auth, async (req, res) => {
   try {
     const reference = String(req.body.reference || "");
-    if (!reference) return res.status(400).json({ error: "Payment reference is required." });
-    const payment = await db.payment.findUnique({ where: { reference } });
-    if (!payment || (!req.admin && payment.userId !== req.user.id)) {
-      return res.status(404).json({ error: "Payment not found." });
+    let payment = null;
+    if (reference) {
+      payment = await db.payment.findUnique({ where: { reference } });
+      if (payment && !req.admin && payment.userId !== req.user.id) payment = null;
+    } else {
+      payment = await db.payment.findFirst({
+        where: req.admin ? { status: "PENDING" } : { status: "PENDING", userId: req.user.id },
+        orderBy: { createdAt: "desc" },
+      });
     }
+    if (!payment) return res.status(404).json({ error: "No pending payment found." });
     const updated = await reconcilePayment(payment.id, req);
-    res.json({ status: updated?.status || payment.status, requestId: updated?.requestId || payment.requestId });
+    res.json({
+      status: updated?.status || payment.status,
+      requestId: updated?.requestId || payment.requestId,
+      reference: payment.reference,
+    });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: "Could not refresh the payment." });
